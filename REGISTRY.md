@@ -1,7 +1,7 @@
 # The command registry
 
 A socutil endpoint hosts **named commands**, not executable paths. This document is the companion
-to [TINY-PROTOCOL.md](TINY-PROTOCOL.md): the wire envelope, framing and status header are there;
+to [TINY-PROTOCOL.md](TINY-PROTOCOL.md): the wire envelope, framing and status line are there;
 here are the command names, the descriptor, the two binders and the optional `sys.help`
 introspection pattern.
 
@@ -153,7 +153,8 @@ A daemon is **not required** to implement introspection. When it does, it recogn
 | `sys.help --info`   | one `name<TAB>summary` line per command, sorted by name                |
 | `sys.help`          | the same as `--info`                                                   |
 
-- At most one mode flag may be given. A second mode flag is an invalid-params error (status 2).
+- At most one mode flag may be given. A second mode flag is an invalid-params response (the handler
+  writes status `2` and its explanation to stdout).
 - The command takes no positional argument.
 - Hidden/experimental commands are the daemon's choice. The reference registry includes them in
   `--json` with their `hidden`/`deprecated` flags, and omits `hidden` commands from `--names` and
@@ -225,10 +226,11 @@ A handler gets a `Context` with the bound parameters, the request's `cwd`, stdin
 | `ctx.envGet(name)`                  | opt-in access to the informational environment                       |
 
 The framework invokes the handler only after the request parsed, the command resolved and the shape
-bound. A command-level failure is a positive status; a protocol rejection is status 2 and never calls
-the handler. A streaming command (`streaming: true`) writes status `0` first and then its output; a
-buffered command writes its real status and then its collected stdout, so a caller that needs the
-exit code should ask for buffered.
+bound. A command-level failure is a positive status and diagnostics on the status line; a protocol
+rejection is a bare errtext line (assumed status 1) and never calls the handler. A streaming command
+(`streaming: true`) writes `0 \n` first and then its output; a buffered command writes its real
+status and errtext, then its collected stdout, so a caller that needs the exit code should ask for
+buffered.
 
 `sys.help` is registered automatically by `Registry.init`; a daemon cannot override it.
 
@@ -258,16 +260,16 @@ another process may own.
 
 ## 7. Status and errors
 
-The wire status is the v1 header (TINY-PROTOCOL.md §5):
+The wire status is the v1 line (TINY-PROTOCOL.md §5):
 
 - `0`: success;
-- positive: the command's exit code (or `2` for a framework/protocol rejection);
+- positive: the command's exit code;
 - negative: `-signal`.
 
-The framework's protocol rejection status is `2`, matching `tiny`'s usage-error convention. There is
-no stderr: an unknown command or invalid params writes status 2 and a one-line reason on stdout, and
-a command's own diagnostics are its stdout too. A streaming command reports `0` before it can know a
-later failure; use a buffered command when the exit code matters.
+A protocol rejection has no code, so the client assumes `1`. There is no stderr: an unknown command
+or invalid params writes a bare `<errtext>` line, and a command's own diagnostics are on its status
+line (form A) while stdout stays exactly the command's stdout. A streaming command reports `0`; use a
+buffered command when the exit code matters.
 
 ## 8. Security
 
@@ -284,7 +286,7 @@ pattern-only, and no HTTP server exists for it in this step.
 ## 9. Tests and CI
 
 - Zig unit tests: name grammar, descriptor validation, both binders (equivalence, defaults, errors),
-  request parsing, `sys.help` modes and the status codec. `zig build test` runs them.
+  request parsing, `sys.help` modes and the status-line codec. `zig build test` runs them.
 - Zig end-to-end: a test-only registry over a real `AF_UNIX` listener covering args/params
   equivalence, status/signal/empty, `sys.help`, malformed requests, stdin preservation and disconnect
   kill (`src/serve_test.zig`).

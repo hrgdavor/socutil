@@ -5,6 +5,7 @@
  *
  * <p>It is deliberately small and client-only: {@link hr.hrg.socutil.SocutilClient} connects to
  * one Unix-domain socket, encodes either an argv call or a named-params call, and decodes the
- * 4-byte status header. There is no runtime dependency, no HTTP server and no command server.
+ * one-line `<exit> <errtext>` status. There is no runtime dependency, no HTTP server and no
+ * command server.
  */
 package hr.hrg.socutil;

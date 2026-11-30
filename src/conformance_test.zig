@@ -98,8 +98,47 @@ fn acceptThread(harness: *Harness) void {
 
 const Response = struct {
     status: i32,
-    stdout: []u8,
+    errtext: []const u8,
+    stdout: []const u8,
 };
+
+/// Parse the one-line v1 status format:
+///   A. `<exit> <errtext>` (errtext may be empty), or
+///   B. `<errtext>` with an assumed exit of 1.
+/// The line is everything before the first LF; a missing LF means the whole response is the line.
+/// A completely empty response is status 1 with no errtext.
+fn parseStatusLine(bytes: []u8) Response {
+    if (bytes.len == 0) return .{ .status = 1, .errtext = &.{}, .stdout = &.{} };
+
+    const lf = std.mem.indexOfScalar(u8, bytes, '\n');
+    const line = if (lf) |at| bytes[0..at] else bytes;
+    const stdout = if (lf) |at| bytes[at + 1 ..] else &.{};
+
+    const space = std.mem.indexOfScalar(u8, line, ' ');
+    const token = if (space) |at| line[0..at] else line;
+    const parsed = parseStatusToken(token);
+    if (parsed == null) {
+        return .{ .status = 1, .errtext = line, .stdout = stdout };
+    }
+    return .{
+        .status = parsed.?,
+        .errtext = if (space) |at| line[at + 1 ..] else &.{},
+        .stdout = stdout,
+    };
+}
+
+fn parseStatusToken(token: []const u8) ?i32 {
+    if (token.len == 0) return null;
+    var i: usize = 0;
+    if (token[0] == '-') {
+        i = 1;
+        if (i == token.len) return null;
+    }
+    for (token[i..]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return std.fmt.parseInt(i32, token, 10) catch null;
+}
 
 fn exchange(allocator: std.mem.Allocator, socket_path: []const u8, request: []const u8, stdin: []const u8) !Response {
     const io = std.testing.io;
@@ -117,12 +156,7 @@ fn exchange(allocator: std.mem.Allocator, socket_path: []const u8, request: []co
     var read_buffer: [8192]u8 = undefined;
     var reader = stream.reader(io, &read_buffer);
     const bytes = try reader.interface.allocRemaining(allocator, .unlimited);
-    if (bytes.len == 0) return .{ .status = 0, .stdout = &.{} };
-    if (bytes.len < 4) return error.TruncatedStatusHeader;
-    return .{
-        .status = std.mem.readInt(i32, bytes[0..4], .little),
-        .stdout = bytes[4..],
-    };
+    return parseStatusLine(bytes);
 }
 
 // --------------------------------------------------------------------------------------------- files
@@ -221,6 +255,14 @@ fn checkExpectation(
     const status_value = object.get("status") orelse return error.MissingExpectedStatus;
     if (status_value != .integer) return error.InvalidExpectedStatus;
     try std.testing.expectEqual(@as(i32, @intCast(status_value.integer)), response.status);
+
+    if (object.get("errtext")) |value| {
+        if (value != .string) return error.InvalidExpectedErrtext;
+        try std.testing.expectEqualStrings(value.string, response.errtext);
+    } else if (object.get("errtext_contains")) |value| {
+        if (value != .string) return error.InvalidExpectedErrtext;
+        try std.testing.expect(std.mem.indexOf(u8, response.errtext, value.string) != null);
+    }
 
     if (object.get("stdout")) |value| {
         if (value != .string) return error.InvalidExpectedStdout;

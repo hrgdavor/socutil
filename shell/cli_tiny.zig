@@ -8,13 +8,14 @@
 //!   TINY_SOCKET=<path> tiny <command> [args...]
 //!       Send one JSON preamble line with `command`, `args`, the current directory and the environment, then relay
 //!       stdin to the socket and the response to stdout. `command` is a dot-separated method name, never a path.
-//!       The response starts with a 4-byte signed little-endian status; tiny exits with it (128 + signal for a
-//!       negative status) and relays the rest of the bytes. The protocol is TINY-PROTOCOL.md.
+//!       The response starts with one `<exit> <errtext>` status line; tiny exits with the status (128 + signal for
+//!       a negative status), writes errtext to stderr, and relays the bytes after the line. The protocol is
+//!       TINY-PROTOCOL.md.
 //!
 //!   tiny <socket-path>
 //!   tiny --relay <socket-path>
 //!       The original byte pump: relay stdin to the socket and the socket to stdout, both directions at once.
-//!       Raw, with no status header.
+//!       Raw, with no status line.
 //!
 //! Built for the case where a daemon does the real work and the client must not be the slow part:
 //!
@@ -86,8 +87,8 @@ fn usage() void {
         \\  -t, --timeout <ms>   give up when no activity for this long (exit 124)
         \\  -h, --help           this text
         \\  `command` is a method name (`scan`, `git.status`), never a path. In command mode the
-        \\  response starts with a 4-byte status; tiny exits with it (128 + signal for a negative
-        \\  status). Protocol: TINY-PROTOCOL.md.
+        \\  response starts with one status line (`<exit> <errtext>`); tiny exits with the status
+        \\  (128 + signal for a negative status) and writes errtext to stderr. Protocol: TINY-PROTOCOL.md.
         \\
     );
 }
@@ -333,19 +334,162 @@ fn writePreamble(
     out.flush();
 }
 
+/// TINY-PROTOCOL.md §9: the maximum status line, including its LF. The line itself is streamed, so
+/// this is a bound on a broken or hostile peer, not a buffer size.
+const max_status_line = 1 << 20;
+
+/// A streaming parser for the v1 status line. It keeps only a token-sized buffer and writes
+/// errtext straight to stderr, so a daemon cannot make tiny allocate or buffer the whole line.
+const StatusLine = struct {
+    token: [16]u8 = undefined,
+    token_len: usize = 0,
+    token_valid: bool = true,
+    status: i32 = 1,
+    /// The token was not a signed decimal: the whole line is errtext.
+    in_error: bool = false,
+    /// The token was numeric and the errtext after the first space is being streamed.
+    in_errtext: bool = false,
+    line_done: bool = false,
+    saw_any: bool = false,
+    errtext_nonempty: bool = false,
+    line_bytes: usize = 0,
+    too_long: bool = false,
+
+    /// Consume bytes while the status line is incomplete. Returns the number of bytes consumed;
+    /// everything from that index on is stdout once the line ends.
+    fn feed(self: *StatusLine, bytes: []const u8) usize {
+        if (self.line_done) return 0;
+        var i: usize = 0;
+        while (i < bytes.len) : (i += 1) {
+            const c = bytes[i];
+            self.saw_any = true;
+            self.line_bytes += 1;
+            if (self.line_bytes > max_status_line) {
+                self.too_long = true;
+                self.line_done = true;
+                return i + 1;
+            }
+
+            if (self.in_error or self.in_errtext) {
+                if (c == '\n') {
+                    self.finishErrtext();
+                    self.line_done = true;
+                    return i + 1;
+                }
+                self.writeStderrByte(c);
+                continue;
+            }
+
+            if (c == '\n') {
+                self.finishToken();
+                self.finishErrtext();
+                self.line_done = true;
+                return i + 1;
+            }
+
+            if (c == ' ') {
+                if (self.tokenValidNumeric()) {
+                    self.status = parseStatusToken(self.token[0..self.token_len]).?;
+                    self.in_errtext = true;
+                } else {
+                    self.enterError();
+                    self.writeStderrByte(' ');
+                }
+                continue;
+            }
+
+            const stored_at = self.token_len < self.token.len;
+            var valid = self.token_valid;
+            if (stored_at) {
+                if (self.token_len == 0) {
+                    if (c != '-' and !std.ascii.isDigit(c)) valid = false;
+                } else if (!std.ascii.isDigit(c)) {
+                    valid = false;
+                }
+                self.token[self.token_len] = c;
+                self.token_len += 1;
+            } else {
+                valid = false;
+            }
+
+            // A signed int32 has at most 11 characters ("-2147483648").
+            if (!valid or self.token_len > 11) {
+                self.token_valid = false;
+                self.enterError();
+                if (!stored_at) self.writeStderrByte(c);
+            }
+        }
+        return i;
+    }
+
+    /// End-of-stream before an LF: the bytes so far are the whole status line.
+    fn finish(self: *StatusLine) void {
+        if (self.line_done) return;
+        if (!self.in_error and !self.in_errtext) self.finishToken();
+        self.finishErrtext();
+        self.line_done = true;
+    }
+
+    fn finishToken(self: *StatusLine) void {
+        if (parseStatusToken(self.token[0..self.token_len])) |status| {
+            self.status = status;
+        } else {
+            self.status = 1;
+            self.enterError();
+        }
+    }
+
+    fn enterError(self: *StatusLine) void {
+        self.in_error = true;
+        if (self.token_len != 0) {
+            _ = writeAll(STDERR_FILENO, self.token[0..self.token_len]);
+            self.errtext_nonempty = true;
+        }
+    }
+
+    fn finishErrtext(self: *StatusLine) void {
+        if (self.errtext_nonempty) {
+            _ = writeAll(STDERR_FILENO, "\n");
+            self.errtext_nonempty = false;
+        }
+    }
+
+    fn writeStderrByte(self: *StatusLine, c: u8) void {
+        _ = writeAll(STDERR_FILENO, &[_]u8{c});
+        self.errtext_nonempty = true;
+    }
+
+    fn tokenValidNumeric(self: *StatusLine) bool {
+        return self.token_valid and parseStatusToken(self.token[0..self.token_len]) != null;
+    }
+};
+
+/// A. `<exit> <errtext>` or B. `<errtext>` (assumed 1). Only an optional `-` plus digits count as
+/// numeric; `+`, whitespace and any other character make the whole line errtext.
+fn parseStatusToken(token: []const u8) ?i32 {
+    if (token.len == 0) return null;
+    var i: usize = 0;
+    if (token[0] == '-') {
+        i = 1;
+        if (i == token.len) return null;
+    }
+    for (token[i..]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return std.fmt.parseInt(i32, token, 10) catch null;
+}
+
 /// After the preamble: relay stdin to the socket, the socket to stdout; half-close at stdin EOF.
 ///
-/// The response is a 4-byte signed little-endian status, then raw stdout. The status can arrive
-/// while stdin is still open, so this stays one full-duplex loop: bytes are accumulated until the
-/// header is complete, then the rest goes to stdout. An empty response means status 0; a short
-/// header is a protocol error.
+/// The response is one status line, then raw stdout. The line can arrive while stdin is still open,
+/// so this stays one full-duplex loop: the status line is parsed incrementally, its errtext goes to
+/// stderr, and only the bytes after its LF go to stdout. A completely empty response is failure
+/// (status 1); an EOF before the LF still parses the bytes seen so far as the line.
 fn jsonMode(fd: i32, timeout_ms: ?i32) u8 {
     var buffer: [chunk]u8 = undefined;
     var stdin_open = true;
     var socket_open = true;
-    var status_buf: [4]u8 = undefined;
-    var status_len: usize = 0;
-    var status: i32 = 0;
+    var line = StatusLine{};
 
     while (socket_open) {
         var fds = [2]std.posix.pollfd{
@@ -382,14 +526,15 @@ fn jsonMode(fd: i32, timeout_ms: ?i32) u8 {
             }
 
             var offset: usize = 0;
-            if (status_len < 4) {
-                const take = @min(4 - status_len, got);
-                @memcpy(status_buf[status_len .. status_len + take], buffer[0..take]);
-                status_len += take;
-                offset = take;
-                if (status_len == 4) status = std.mem.readInt(i32, &status_buf, .little);
+            if (!line.line_done) {
+                offset = line.feed(buffer[0..got]);
+                if (line.too_long) {
+                    complain("tiny: the response status line exceeds 1 MiB\n");
+                    _ = linux.close(fd);
+                    return 1;
+                }
             }
-            if (status_len == 4 and offset < got) {
+            if (offset < got) {
                 if (!writeAll(STDOUT, buffer[offset..got])) {
                     _ = linux.close(fd);
                     return 1;
@@ -399,12 +544,13 @@ fn jsonMode(fd: i32, timeout_ms: ?i32) u8 {
     }
 
     _ = linux.close(fd);
-    if (status_len == 0) return 0;
-    if (status_len < 4) {
-        complain("tiny: the response status header is truncated\n");
+    line.finish();
+    if (line.too_long) {
+        complain("tiny: the response status line exceeds 1 MiB\n");
         return 1;
     }
-    return statusToExit(status);
+    if (!line.saw_any) return 1; // no response at all is a failure
+    return statusToExit(line.status);
 }
 
 pub fn main(init: std.process.Init) u8 {

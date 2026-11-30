@@ -93,13 +93,14 @@ class ConformanceTest {
         Map<String, Object> expect = map(vector.get("expect"));
         int status = Math.toIntExact((Long) expect.get("status"));
         byte[] expectedStdout = expectedStdout(expect, root);
+        String expectedErrtext = expectedErrtext(expect);
         byte[] stdin = vector.containsKey("stdin_b64")
                 ? Base64.getDecoder().decode(string(vector.get("stdin_b64")))
                 : new byte[0];
         Map<String, String> env = vector.containsKey("env") ? stringMap(vector.get("env")) : null;
 
         try (FakeDaemon daemon = FakeDaemon.start(
-                request -> FakeDaemon.Response.status(status, expectedStdout))) {
+                request -> FakeDaemon.Response.status(status, expectedErrtext, expectedStdout))) {
             SocutilClient client = SocutilClient.connect(daemon.path()).withCwd(root);
             if (env != null) {
                 client.withEnv(env);
@@ -119,6 +120,14 @@ class ConformanceTest {
 
             assertEquals(status, result.status(), name + ": status");
             assertArrayEquals(expectedStdout, stdout.toByteArray(), name + ": stdout");
+            if (expect.containsKey("errtext")) {
+                assertEquals(string(expect.get("errtext")), result.errorText(), name + ": errtext");
+            } else if (expect.containsKey("errtext_contains")) {
+                assertTrue(result.errorText().contains(string(expect.get("errtext_contains"))),
+                        name + ": errtext contains");
+            } else {
+                assertEquals("", result.errorText(), name + ": errtext");
+            }
 
             Map<String, Object> request = map(Json.parse(daemon.lastRequest().line()));
             assertEquals(1L, request.get("v"), name + ": protocol version");
@@ -136,6 +145,17 @@ class ConformanceTest {
                 assertEquals(env, request.get("env"), name + ": env encoded");
             }
         }
+    }
+
+    private static String expectedErrtext(Map<String, Object> expect) {
+        if (expect.containsKey("errtext")) {
+            return string(expect.get("errtext"));
+        }
+        if (expect.containsKey("errtext_contains")) {
+            // The fake daemon must produce text that satisfies the vector's contains assertion.
+            return string(expect.get("errtext_contains"));
+        }
+        return "";
     }
 
     private static byte[] expectedStdout(Map<String, Object> expect, Path root) {

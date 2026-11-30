@@ -34,7 +34,7 @@ socutil-fixture /tmp/socutil-fixture.sock
 | `echo`     | streaming; stdin bytes to stdout unchanged                                                      |
 | `args`     | `path` positional (default `.`), `--limit` uint (default 0), `--tag` repeated string, `--verbose`; prints exactly `path=<v>\nlimit=<n>\nverbose=<true\|false>\ntags=<a,b>\n` (tags comma-joined, empty when absent) |
 | `status`   | `--code N` int flag (default 0); returns `N`                                                    |
-| `fail`     | prints `failed\n`, returns `1`                                                                  |
+| `fail`     | prints `failed\n`, then returns `error.FixtureFailure`; server writes `1 command failed: FixtureFailure` on the status line before the stdout |
 | `signal`   | `--sig N` uint flag (default 11); returns `-N`                                                  |
 | `empty`    | returns `0`, no output                                                                          |
 | `stream`   | streaming; writes `a\nb\n`, returns `0`                                                         |
@@ -83,9 +83,16 @@ Two case kinds. `kind: "call"` describes one call through the command protocol:
 - `env` is optional; when present it is the request's informational environment. `stdin_b64` is
   optional base64 of the raw stdin bytes.
 - `expect.status` is the signed int32 status (`0`, a positive exit code, or `-signal`).
-- `expect.stdout` is the exact UTF-8 stdout; `expect.stdout_b64` is the exact binary stdout.
-  Success cases use one of those. `expect.stdout_contains` is for rejections, where the error text
-  is human-readable and not a machine-stable format.
+- `expect.errtext` is the exact status-line errtext; `expect.errtext_contains` is the substring form
+  used for rejections and command diagnostics, where the text is human-readable but not
+  machine-stable. Success cases may omit both (the reference response is `0 \n`).
+- `expect.stdout` is the exact UTF-8 stdout after the status line; `expect.stdout_b64` is the exact
+  binary stdout. Success and command-failure cases use one of those. The status line is never part
+  of `stdout`.
+
+The response is one status line, then raw stdout (TINY-PROTOCOL.md §5): `<status> <errtext>\n` or a
+bare `<errtext>\n` with an assumed status of `1`. A protocol rejection is the bare form, so `expect`
+uses `errtext_contains` and `stdout` is empty.
 
 `kind: "wire"` carries exact request bytes:
 
@@ -94,14 +101,14 @@ Two case kinds. `kind: "call"` describes one call through the command protocol:
   "name": "wire/unknown-method",
   "kind": "wire",
   "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoibm9wZSIsImFyZ3MiOltdLCJjd2QiOiIvIn0K",
-  "expect": { "status": 2, "stdout_contains": "unknown command", "close": true }
+  "expect": { "status": 1, "errtext_contains": "unknown command", "close": true }
 }
 ```
 
 The runner sends `request_b64` verbatim (it normally includes the request LF), half-closes, reads
-the whole response, compares the status and `stdout_contains`, and verifies that the connection
-closed. Wire cases are server-side checks; the Java client runner skips them because a client cannot
-construct a malformed wire request by design.
+the whole response, parses the status line, compares `status` with `errtext_contains`, and verifies
+that the connection closed. Wire cases are server-side checks; the Java client runner skips them
+because a client cannot construct a malformed wire request by design.
 
 `<ROOT>` is not substituted inside `request_b64`; wire cases use a fixed absolute `cwd` such as `/`,
 which is absolute on both POSIX and Windows in this protocol's terms.
@@ -128,10 +135,10 @@ mvn -o -f java/pom.xml test
 
 `ConformanceTest` resolves `../conformance/command-registry/...` first (Surefire runs in `java/`),
 then `conformance/...` from the repo root. For each call case it starts a `FakeDaemon` that returns
-the expected header and stdout, calls the client with the vector's `args` or `params`, and compares
-the status, captured stdout, and the encoded request (command, args/params, cwd, stdin, and `env`
-when present). `fixture-v1.json` is parsed as a `Schema`. Wire cases are skipped by design; the Zig
-runner covers them.
+the expected status line and stdout, calls the client with the vector's `args` or `params`, and
+compares the status, `errorText`, captured stdout, and the encoded request (command, args/params,
+cwd, stdin, and `env` when present). `fixture-v1.json` is parsed as a `Schema`. Wire cases are
+skipped by design; the Zig runner covers them.
 
 ### An external implementation
 
@@ -140,9 +147,10 @@ runner covers them.
 3. Read `vectors-v1.json`; for each `kind: "call"` case, construct the request from `method`/`shape`,
    `cwd` (replacing `<ROOT>` with a temporary directory), optional `env`, and decoded `stdin_b64`.
    Send the LF-terminated JSON line and stdin over one `AF_UNIX` connection, then half-close.
-4. Read the 4-byte little-endian status and the remaining stdout; compare with the case's `expect`.
+4. Read the status line (up to the first LF) and the remaining stdout; parse the line and compare
+   status, `errtext`/`errtext_contains`, and stdout with the case's `expect`.
 5. For each `kind: "wire"` case, send `request_b64` verbatim, half-close, and compare status,
-   `stdout_contains` and close.
+   `errtext_contains` and close.
 6. Call `sys.help --json` and compare it semantically with `fixture-v1.json`.
 
 Do not regenerate expected bytes from an implementation to make a case pass. A case is edited only

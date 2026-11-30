@@ -93,7 +93,8 @@
       "cwd": "<ROOT>",
       "expect": {
         "status": 1,
-        "stdout": "failed\n"
+        "stdout": "failed\n",
+        "errtext_contains": "command failed"
       }
     },
     {
@@ -239,8 +240,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoibm9wZSIsImFyZ3MiOltdLCJjd2QiOiIvIn0K",
       "expect": {
-        "status": 2,
-        "stdout_contains": "unknown command",
+        "status": 1,
+        "errtext_contains": "unknown command",
         "close": true
       }
     },
@@ -249,8 +250,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJwYXJhbXMiOnt9LCJjd2QiOiIvIn0K",
       "expect": {
-        "status": 2,
-        "stdout_contains": "exactly one",
+        "status": 1,
+        "errtext_contains": "exactly one",
         "close": true
       }
     },
@@ -259,8 +260,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImN3ZCI6Ii8ifQo=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "exactly one",
+        "status": 1,
+        "errtext_contains": "exactly one",
         "close": true
       }
     },
@@ -269,8 +270,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLAo=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "malformed JSON",
+        "status": 1,
+        "errtext_contains": "malformed JSON",
         "close": true
       }
     },
@@ -279,8 +280,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIiwiY3dkIjoiLyJ9Cg==",
       "expect": {
-        "status": 2,
-        "stdout_contains": "duplicate JSON key",
+        "status": 1,
+        "errtext_contains": "duplicate JSON key",
         "close": true
       }
     },
@@ -289,8 +290,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "LF",
+        "status": 1,
+        "errtext_contains": "LF",
         "close": true
       }
     },
@@ -299,8 +300,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOlsiLS1ub3BlIl0sImN3ZCI6Ii8ifQo=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "unknown flag",
+        "status": 1,
+        "errtext_contains": "unknown flag",
         "close": true
       }
     },
@@ -309,8 +310,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoyLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0K",
       "expect": {
-        "status": 2,
-        "stdout_contains": "unsupported v",
+        "status": 1,
+        "errtext_contains": "unsupported v",
         "close": true
       }
     },
@@ -319,8 +320,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0NCg==",
       "expect": {
-        "status": 2,
-        "stdout_contains": "invalid request",
+        "status": 1,
+        "errtext_contains": "invalid request",
         "close": true
       }
     },
@@ -329,8 +330,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiZW52IiwiYXJncyI6W10sImN3ZCI6Ii8ifQo=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "missing required parameter",
+        "status": 1,
+        "errtext_contains": "missing required parameter",
         "close": true
       }
     },
@@ -339,8 +340,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoic3RhdHVzIiwicGFyYW1zIjp7ImNvZGUiOiJzZXZlbiJ9LCJjd2QiOiIvIn0K",
       "expect": {
-        "status": 2,
-        "stdout_contains": "expects a",
+        "status": 1,
+        "errtext_contains": "expects a",
         "close": true
       }
     },
@@ -349,8 +350,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYS9iIiwiYXJncyI6W10sImN3ZCI6Ii8ifQo=",
       "expect": {
-        "status": 2,
-        "stdout_contains": "command name",
+        "status": 1,
+        "errtext_contains": "command name",
         "close": true
       }
     },
@@ -359,8 +360,8 @@
       "kind": "wire",
       "request_b64": "Cg==",
       "expect": {
-        "status": 2,
-        "stdout_contains": "invalid request",
+        "status": 1,
+        "errtext_contains": "invalid request",
         "close": true
       }
     },
@@ -369,8 +370,8 @@
       "kind": "wire",
       "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn14Cg==",
       "expect": {
-        "status": 2,
-        "stdout_contains": "data after the JSON value",
+        "status": 1,
+        "errtext_contains": "data after the JSON value",
         "close": true
       }
     }

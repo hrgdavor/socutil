@@ -16,26 +16,26 @@ remains a raw relay; no HTTP endpoint invokes commands yet.
 The table is the decision record. Each question is expanded below with its options, recommendation and chosen
 decision. Step 1 decisions are closed; Q14’s fixture details and the Step 2 HTTP patterns remain deferred.
 
-| ID  | Question                                                               | Recommendation                                 | Decision              |
-| --- | ---------------------------------------------------------------------- | ---------------------------------------------- | --------------------- |
-| Q1  | Call shape: argv only, named JSON params, or both                      | both shapes; exactly one per request           | decided               |
-| Q2  | Command names: dot-separated, no path; bare = default namespace        | dotted identifiers; `sys.` reserved            | decided: grammar      |
-| Q3  | Introspection: `sys.help` output modes; optional for daemons           | `--json`, `--names`, `--info`; default info    | decided: pattern      |
-| Q4  | Command descriptor schema: custom minimal or JSON Schema               | minimal types; full descriptor                 | decided               |
-| Q5  | Errors and exit status: v1 status prefix, no stderr                    | v1 header + stdout; no stderr                  | decided               |
-| Q6  | Response scope: status, separate stderr, control, multiplexing         | status only; no stderr/control                 | decided               |
-| Q7  | Streaming methods: lifetime, cancellation, concurrency                 | kill on disconnect; no cancel; no max          | decided               |
-| Q8  | `cwd` and `env` authority and defaults                                 | cwd authoritative; env opt-in per method       | decided               |
-| Q9  | Authorization: peer checks, per-method ACL; HTTP exposure is Step 2    | same-uid only; HTTP Step 2                     | decided: same-uid     |
-| Q10 | Ownership: socutil serve mode; Java core server scope                  | dev serve; Java server separate module         | decided               |
-| Q11 | Scripts and shebang compatibility                                      | daemon-provided `run` method                   | decided: run method   |
-| Q12 | HTTP config/UI: Step 2 pattern, not Step 1 implementation              | Step 2 pattern; own plan; no impl yet          | decided: step 2       |
-| Q13 | Versioning: change v1 in place or add a new `v`                        | v1 in place; migrate `tiny`                    | decided               |
-| Q14 | Conformance vectors and test ownership                                 | socutil-owned; Java fake server; fixture later | decided: ownership    |
-| Q15 | Java artifact location, coordinates and versioning                     | `hr.hrg.socutil`, versioned with Zig           | decided: this repo    |
-| Q16 | `tiny` migration: parse the status header and exit with it             | yes; tiny exits with the daemon status         | decided               |
-| Q17 | Status-prefix response: int32 encoding, negative mapping               | 4-byte LE int32; negative = `-signal`          | decided               |
-| Q18 | HTTP relay and the status header: per-socket flag (Step 2 pattern)     | per-socket protocol/raw flag                   | decided: step 2       |
+| ID  | Question                                                               | Recommendation                                    | Decision              |
+| --- | ---------------------------------------------------------------------- | ------------------------------------------------- | --------------------- |
+| Q1  | Call shape: argv only, named JSON params, or both                      | both shapes; exactly one per request              | decided               |
+| Q2  | Command names: dot-separated, no path; bare = default namespace        | dotted identifiers; `sys.` reserved               | decided: grammar      |
+| Q3  | Introspection: `sys.help` output modes; optional for daemons           | `--json`, `--names`, `--info`; default info       | decided: pattern      |
+| Q4  | Command descriptor schema: custom minimal or JSON Schema               | minimal types; full descriptor                    | decided               |
+| Q5  | Errors and exit status: v1 status line, no separate stderr             | exit+errtext or bare errtext; assumed 1           | decided               |
+| Q6  | Response scope: status, separate stderr, control, multiplexing         | status only; no separate stderr/control           | decided               |
+| Q7  | Streaming methods: lifetime, cancellation, concurrency                 | kill on disconnect; no cancel; no max             | decided               |
+| Q8  | `cwd` and `env` authority and defaults                                 | cwd authoritative; env opt-in per method          | decided               |
+| Q9  | Authorization: peer checks, per-method ACL; HTTP exposure is Step 2    | same-uid only; HTTP Step 2                        | decided: same-uid     |
+| Q10 | Ownership: socutil serve mode; Java core server scope                  | dev serve; Java server separate module            | decided               |
+| Q11 | Scripts and shebang compatibility                                      | daemon-provided `run` method                      | decided: run method   |
+| Q12 | HTTP config/UI: Step 2 pattern, not Step 1 implementation              | Step 2 pattern; own plan; no impl yet             | decided: step 2       |
+| Q13 | Versioning: change v1 in place or add a new `v`                        | v1 in place; migrate `tiny`                       | decided               |
+| Q14 | Conformance fixture and shared vectors                                 | socutil-owned; Java fake server                   | implemented           |
+| Q15 | Java artifact location, coordinates and versioning                     | `hr.hrg.socutil`, versioned with Zig              | decided: this repo    |
+| Q16 | `tiny` migration: parse the status line and exit with it               | yes; tiny exits with the daemon status            | decided               |
+| Q17 | Response status line: exit+errtext, bare errtext, empty=1              | `<exit> <errtext>` / `<errtext>`; negative signal | decided               |
+| Q18 | HTTP relay and the status line: per-socket flag (Step 2 pattern)       | per-socket protocol/raw flag                      | decided: step 2       |
 
 ### Q1. Call shape — decided: both shapes
 

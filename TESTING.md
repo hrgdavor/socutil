@@ -34,11 +34,12 @@ suffixes, and now the command registry and v1 server. `bun run test` is the proc
 
 - unit tests in `src/registry.zig` and `src/serve.zig` — name grammar, descriptor validation, both
   binders sharing defaults and errors, request-envelope parsing (exactly one shape, duplicate keys,
-  limits, UTF-8/NUL), `sys.help` modes and the status codec;
+  limits, UTF-8/NUL), `sys.help` modes and the status-line codec;
 - an end-to-end suite in `src/serve_test.zig` over a real `AF_UNIX` listener with a **test-only
   registry** (`args`, `echo`, `status`, `signal`, `empty`, `stream`, `sys.help`): args/params
   equivalence, positive/negative/empty statuses, stdin bytes preserved after the request line,
-  malformed requests getting status 2, and a client disconnect stopping a streaming handler.
+  protocol rejections as bare errtext lines (assumed status 1), and a client disconnect stopping a
+  streaming handler.
 
 The shared conformance suite is [`conformance/command-registry/`](conformance/command-registry/).
 It is separate from the implementation tests above and is deliberately authored from
@@ -49,8 +50,8 @@ implementation:
   `fail`, `signal`, `empty`, `stream`, `env`, `cwd`, `sys.help`) over one `AF_UNIX` socket. `zig
   build` installs it; release archives do not copy it.
 - `vectors-v1.json` has `call` cases (method, shape, args or params, cwd, env, stdin, expected
-  status/stdout) and `wire` cases (exact request bytes, status, `stdout_contains`, close). `<ROOT>`
-  is the runner's temporary directory; binary fields are base64.
+  status/errtext/stdout) and `wire` cases (exact request bytes, status, `errtext_contains`, close).
+  `<ROOT>` is the runner's temporary directory; binary fields are base64.
 - `src/conformance_test.zig` runs every case against the fixture and compares the fixture's `sys.help
   --json` semantically with `fixture-v1.json`. It is imported by `src/lib.zig`'s test block, so
   `zig build test` runs it. The vector file is resolved from the repo root, then one directory up;
@@ -71,9 +72,10 @@ JAVA_HOME="C:\Program Files\Java\jdk-25" mvn -o -f java/pom.xml test
 ```
 
 It runs JUnit against an in-process fake `AF_UNIX` server, so no Zig binary is needed: request
-encoding for both shapes, the status header (0, positive, `-signal`, empty, truncated), `sys.help
---json` schema parsing, stdin/stdout relay, the error cases, and the shared conformance `call`
-cases (`ConformanceTest`). CI runs the same command under JDK 25 in a separate job.
+encoding for both shapes, the status line (0, positive, `-signal`, empty response, bare errtext,
+no-LF line), `sys.help --json` schema parsing, `errorText`, stdin/stdout relay, the error cases, and
+the shared conformance `call` cases (`ConformanceTest`). CI runs the same command under JDK 25 in a
+separate job.
 
 The end-to-end test builds nothing: build first (it says so if the binary is missing). It starts the
 server on port 0, reads the port from the server's own startup line, and drives a real unix socket with a

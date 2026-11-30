@@ -15,9 +15,9 @@ to one, and relays it to the page like a terminal. It is a library plus two bina
   [TINY-PROTOCOL.md](TINY-PROTOCOL.md).
 
 The command side is the v1 protocol in [TINY-PROTOCOL.md](TINY-PROTOCOL.md): a named-command
-registry, an argv or named-params call, and a 4-byte status header before stdout. The descriptor and
-the optional `sys.help` introspection are in [REGISTRY.md](REGISTRY.md); the Java client lives in
-[`java/`](java/).
+registry, an argv or named-params call, and one `<exit> <errtext>` status line before stdout. The
+descriptor and the optional `sys.help` introspection are in [REGISTRY.md](REGISTRY.md); the Java
+client lives in [`java/`](java/).
 
 See [SHELL.md](SHELL.md) for how to call Unix sockets from the shell, and how to skip the fork where
 the shell allows it.
@@ -106,10 +106,10 @@ tiny --socket /tmp/socutil-dev.sock status --code 7   # exits 7
 
 A command is a dot-separated method name (`scan`, `git.status`), never a path. The request carries
 exactly one of `args` (argv, what `tiny` sends) or `params` (named values, what Java sends); the
-response is a 4-byte signed little-endian status followed by raw stdout. `0` is success, a positive
-value is the exit code, and a negative value is `-signal`. There is no stderr channel: diagnostics
-are stdout or the daemon's log. The details are [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and
-[REGISTRY.md](REGISTRY.md).
+response is one status line, `<exit> <errtext>\n`, followed by raw stdout. `0` is success, a positive
+value is the exit code, and a negative value is `-signal`. `tiny` writes `errtext` to stderr; there
+is no separate stderr channel in the protocol. The details are
+[TINY-PROTOCOL.md](TINY-PROTOCOL.md) and [REGISTRY.md](REGISTRY.md).
 
 The Java client is `hr.hrg.socutil` under [`java/`](java/), JDK 25, no runtime dependencies and
 client-only:
@@ -288,14 +288,14 @@ Full detail on what each test covers: [TESTING.md](TESTING.md).
 | `src/server.zig`                | HTTP routing, the SSE tail and WebSocket tunnel, session lifecycle                                 |
 | `src/sockets.zig`               | socket discovery and the platform rules above                                                      |
 | `src/registry.zig`              | the command registry: descriptors, both binders, `sys.help`                                        |
-| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status header, dev registry                       |
+| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status line, dev registry                         |
 | `src/serve_test.zig`            | the v1 end-to-end tests over a real socket                                                         |
 | `src/fixture.zig`               | `socutil-fixture`: the fixed conformance registry and its executable                               |
 | `src/conformance_test.zig`      | the Zig runner for the shared conformance vectors                                                  |
 | `src/ui/`                       | the page, script and stylesheet, embedded at build time                                            |
 | `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                              |
 | `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                         |
-| `TINY-PROTOCOL.md`              | the v1 wire: request, status header, limits, security                                              |
+| `TINY-PROTOCOL.md`              | the v1 wire: request, status line, limits, security                                                |
 | `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                        |
 | `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                       |
 | `shell/sock.zig`                | the bash loadable builtin: connect, half-close, close (see SHELL.md)                               |

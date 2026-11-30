@@ -11,7 +11,7 @@ A socutil endpoint is a daemon hosting **named commands**, not a relay that runs
 path. `tiny` hands one call to that daemon over a Unix-domain socket. The request is a single
 UTF-8 JSON line carrying the command name, its arguments in exactly one of two shapes, the
 caller's working directory and, optionally, the environment. Every byte after that line is the
-command's stdin. The reply starts with a 4-byte signed status, then the command's stdout as raw
+command's stdin. The reply is one `<exit> <errtext>` status line, then the command's stdout as raw
 bytes.
 
 The protocol exists so a daemon can run a command without the caller forking the daemon's binary,
@@ -189,31 +189,46 @@ is escaped, so the preamble remains one line:
 
 ## 5. Response
 
-Every response starts with a **4-byte signed little-endian `int32` status**, then the command's
-stdout as raw bytes:
+Every response is one **status line**, then the command's stdout as raw bytes:
 
 ```text
-<int32 status><raw stdout bytes ...>
+<status line>\n
+<raw stdout bytes ...>
 ```
 
-- `0` is success; a positive value is the exit code; a negative value is `-signal` (`-11` is
-  SIGSEGV, `-9` is SIGKILL).
-- Everything after the four bytes is exactly what the command wrote to stdout.
-- There is **no stderr channel**. Diagnostics go to stdout or the daemon's log; that limitation is
-  accepted.
-- A protocol rejection (unknown command, invalid params, malformed request) writes a non-zero status
-  and its error text on stdout. The framework uses status `2`, the same value `tiny` uses for a
-  usage error; v1 has no machine-readable error code.
-- A completely empty response is treated as status `0` (the "nothing sent" rule). A well-behaved
-  daemon writes four zero bytes even when stdout is empty; a response of 1–3 bytes is a truncated
-  header and a protocol error.
-- No frames, no trailer. The connection close is the end of the response.
+The status line is exactly one LF-terminated line of UTF-8 text, with no embedded LF or CR. It has
+two accepted forms:
 
-**Streaming is not a client concern.** A client reads the four status bytes and then copies bytes
-until EOF; it does not care whether the daemon buffered or streamed. The daemon decides per command:
-a buffered command can report its real status before its output, while a streaming command writes
-`0` first and streams. A streaming command that fails after the header cannot change the status;
-that is the price of not buffering. `streaming` in the descriptor is help for a UI, not a wire flag.
+- **A. `<exit> <errtext>`**: the first token before the first space is a signed decimal `int32`;
+  `errtext` is everything after that first space (it may be empty, and internal spaces are preserved).
+- **B. `<errtext>`**: the first token is not a signed decimal int; the whole line is `errtext` and the
+  assumed exit value is `1`.
+
+First-token parsing is strict: an optional leading `-`, then one or more digits. No `+`, no
+whitespace and no other characters. If it parses as an `int32`, it is the exit value; otherwise the
+status is `1` and the entire line is `errtext`.
+
+- A numeric line may have an empty `errtext`: `0 \n`, `7 \n`, `-11 \n`. A numeric token with no space
+  at all (`0\n`) is also valid, with empty `errtext`.
+- The line ends at the first LF. Every byte after that LF is raw stdout, unchanged.
+- A completely empty response — the connection closes with no bytes before the line is complete —
+  means exit `1` with no `errtext`. A well-behaved daemon always writes a line, even for empty output;
+  no response at all is a failure.
+- No LF before close: the bytes read so far are the status line, parsed by the same rules. They are
+  not consumed as stdout.
+- `0` is success; a positive value is the exit code; a negative value is `-signal` (`-11` is SIGSEGV,
+  `-9` is SIGKILL).
+- `errtext` is the daemon's diagnostic text. `tiny` writes it to stderr (adding a final LF when it is
+  non-empty) and never to stdout. The Java client exposes it as `CallResult.errorText()`.
+- There is **no separate stderr channel**: the line is the only diagnostic channel, and stdout after
+  the line is the command's stdout only.
+- No frames and no trailer. The connection close is the end of the response.
+
+**Streaming is not a client concern.** A client reads the status line and then copies bytes until
+EOF. The daemon decides per command: a buffered command can report its real status before its output,
+while a streaming command writes `0 \n` first and streams. A streaming command that fails after the
+line cannot change it; that is the price of not buffering. `streaming` in the descriptor is help for a
+UI, not a wire flag.
 
 **Lifetime.** A command runs until it returns or the client closes the connection. There is no
 explicit cancel and no maximum lifetime in v1: closing is the only stop. A full-duplex connection
@@ -225,14 +240,15 @@ interrupted by the framework; closing the connection still ends its process when
 
 Response cases:
 
-| Case                      | int32 value, then bytes                            |
-| ------------------------- | -------------------------------------------------- |
-| success with output       | `0`, then stdout                                   |
-| command failure           | positive exit code, then stdout/error text         |
-| killed by signal          | negative `-signum`, then output                    |
-| success with no output    | `0` and no bytes (or nothing at all, treated as 0) |
-| streaming / direct output | `0`, then the stream                               |
-| truncated header          | protocol error                                     |
+| Case                      | status line, then bytes                              |
+| ------------------------- | ---------------------------------------------------- |
+| success with output       | `0 \n`, then stdout                                  |
+| command failure           | positive exit code and diagnostics, then stdout      |
+| killed by signal          | `-signum \n`, then output                            |
+| success with no output    | `0 \n` and no bytes                                  |
+| streaming / direct output | `0 \n`, then the stream                              |
+| protocol rejection        | `<errtext>\n` (assumed exit 1), no stdout            |
+| no response at all        | client failure, exit 1                               |
 
 ## 6. Client behavior
 
@@ -242,21 +258,22 @@ Response cases:
 2. Connect to `--socket`/`TINY_SOCKET`.
 3. Write the preamble and its LF; flush it before relaying stdin.
 4. Relay stdin to the socket and the response to stdout, both directions at once (`poll`), until the
-   socket closes. At stdin EOF, `shutdown(SHUT_WR)` and continue reading the response. The first four
-   response bytes are accumulated as the status header while stdin is still being sent; everything
-   after them goes to stdout.
+   socket closes. At stdin EOF, `shutdown(SHUT_WR)` and continue reading the response. The status
+   line is parsed incrementally while stdin is still being sent; its `errtext` goes to stderr, and
+   only bytes after the line's LF go to stdout.
 5. Exit with the daemon's status: a positive status passes through; a negative status becomes
    `128 + signal` (139 for SIGSEGV) because a POSIX exit code is 0–255. A completely empty response
-   is `0`; a truncated header is a client-side protocol error and exits 1. On connect/write/read
-   failure, exit 1. On usage or an invalid preamble (invalid UTF-8, NUL, an oversized field, an
-   invalid command name), exit 2. With `-t`, exit 124 when idle for the given time.
+   is `1`; a status line without an LF is still parsed as the line; an oversized status line exits
+   `1` with what could be written to stderr. On connect/write/read failure, exit 1. On usage or an
+   invalid preamble (invalid UTF-8, NUL, an oversized field, an invalid command name), exit 2. With
+   `-t`, exit 124 when idle for the given time.
 
-`tiny` does not parse JSON params or fetch `sys.help --json`; it remains argv-only. It also does not
-interpret the response bytes: it relays them unchanged after the four status bytes.
+`tiny` does not parse JSON params or fetch `sys.help --json`; it remains argv-only. It does not
+interpret the bytes after the status line: they are relayed to stdout unchanged.
 
 **`--relay` is raw.** `tiny --relay <socket>` and the bare `tiny <socket>` form are the original
-byte pump. They speak no command protocol, send no JSON line and do not strip a header. The same is
-true of `socutil-cli`: it is a raw relay for arbitrary sockets, not a protocol client.
+byte pump. They speak no command protocol, send no JSON line and do not parse a status line. The same
+is true of `socutil-cli`: it is a raw relay for arbitrary sockets, not a protocol client.
 
 ## 7. Server behavior
 
@@ -264,27 +281,31 @@ true of `socutil-cli`: it is a raw relay for arbitrary sockets, not a protocol c
    serving user; the socket is narrowed to owner-only before the first accept.
 2. Read exactly one line up to the first LF; preserve any bytes already read after it as stdin.
 3. Parse the line as JSON and validate the envelope, limits, command grammar and exactly-one-shape
-   rule. A request that fails validation gets status 2 and an error text, then the connection closes.
+   rule. A request that fails validation gets a bare `<errtext>` line (sanitized to one line) and the
+   connection closes; there is no status code in that form, so the client assumes 1.
 4. Resolve the command in the registry and bind the received shape against its descriptor. An
-   unknown command or invalid params is status 2; the handler is not called.
-5. Run the handler. A buffered command's output is collected, then the status and the bytes are
-   written; a streaming command writes status `0` and then streams.
-6. Flush, close, and stop the handler if the client disconnected. Do not read a second request from
+   unknown command or invalid params is the same bare `<errtext>` line; the handler is not called.
+5. Run the handler. A buffered command's output is collected, then `<status> <errtext>` and the bytes
+   are written. A buffered handler failure writes its positive status and sanitized diagnostics on
+   the status line, then its stdout (diagnostics are never appended to stdout). A streaming command
+   writes `0 \n` and then streams.
+6. Sanitize `errtext`: replace LF, CR and NUL with spaces; the status line must stay one line.
+7. Flush, close, and stop the handler if the client disconnected. Do not read a second request from
    the same connection.
-7. Do not log the preamble at info level: `env` can contain secrets and `args` can contain paths.
+8. Do not log the preamble at info level: `env` can contain secrets and `args` can contain paths.
    Never echo `env` in an error.
 
 A malformed or oversized request fails closed; there is no fallback to a partial call.
 
 ## 8. Status and errors
 
-- The header is the whole status mechanism. `0` success, positive exit code, negative `-signal`.
-- A well-behaved daemon always writes the header, even for an empty result. A completely empty
-  response is still accepted as `0` by clients, for a peer that closes without writing.
-- A protocol rejection writes status `2` and human-readable text on stdout. A command that runs and
-  fails writes its own positive exit code and its own text.
-- There is no stderr. `tiny`'s stderr is only its own diagnostics; a daemon's diagnostics belong on
-  stdout or in its log.
+- The status line is the whole status mechanism. `0` success, positive exit code, negative `-signal`.
+- A well-behaved daemon always writes the line, even for an empty result. A completely empty response
+  is a client failure (exit 1), not success.
+- A protocol rejection is a bare `<errtext>` line; the client assumes exit 1. A command that runs and
+  fails writes its own positive exit code and diagnostics on form A.
+- `tiny` writes `errtext` to stderr. There is no stderr channel in the protocol; a daemon's
+  diagnostics belong in the status line or its log.
 - A streaming command reports `0`; a caller that needs the real code asks for a buffered command.
 - Timeouts are positive (`124` in `tiny`); there is no explicit cancel.
 
@@ -293,6 +314,7 @@ A malformed or oversized request fails closed; there is no fallback to a partial
 | item                             | limit                     | enforced by                       |
 | -------------------------------- | ------------------------- | --------------------------------- |
 | preamble line                    | 1 MiB including LF        | server; client must not emit more |
+| response status line             | 1 MiB including LF        | client; server keeps it short     |
 | `command` name                   | 64 bytes                  | client and server                 |
 | `args` count                     | 4096                      | server                            |
 | `params` entries                 | 4096                      | server                            |
@@ -327,12 +349,14 @@ A request over a limit is an error response, not a truncated parse.
 
 - `v` is required and currently `1`. Additive optional keys are allowed; a v1 server ignores unknown
   keys.
-- The v1 response shape (status prefix, no stderr) changed in place, with `tiny` migrated in the same
-  release; there is no compatibility mode and no v2.
+- The v1 response shape changed in place twice: first to a 4-byte status prefix, then to the one-line
+  `<exit> <errtext>` status. `tiny` is migrated with each change; there is no compatibility mode and
+  no v2.
 - A change to a required key's meaning, the framing, or the response shape is a new `v`. A future
   control channel (TUI resize) or a separate stderr channel would be new work, not a field in this
   response.
-- A server that does not support the client's `v` writes an error response (status 2) and closes.
+- A server that does not support the client's `v` writes a bare `<errtext>` line (assumed status 1)
+  and closes.
 - `sys.help --json` carries its own `schema` and `protocol` numbers; additive descriptor fields are
   allowed.
 
@@ -346,22 +370,26 @@ A request over a limit is an error response, not a truncated parse.
 - A server must use a line reader that returns the remainder after the LF, or read byte-by-byte for
   the preamble. A buffered reader that discards the remainder corrupts stdin. The reference reader
   is one `Io.Reader` per connection whose buffer is reused as stdin after the line is consumed.
+- A client must read the response line incrementally too: `tiny` keeps only an int32-sized token
+  buffer, writes `errtext` straight to stderr, and sends every byte after the LF to stdout. The
+  reference server sanitizes the line (LF, CR, NUL to spaces) and writes `<status> ` even for an
+  empty `errtext`.
 - A handler writes stdout through the framework's output sink; a failed write marks the call
   canceled. This is the cooperative form of "kill on disconnect".
 - `socutil serve <socket>` is the development daemon: the library's `AF_UNIX` listener, no HTTP, and
   a minimal built-in registry (`echo`, `status`, `sys.help`). It is for development and tests, not a
   general service; a real daemon builds its own registry and calls the same library.
 - The Java client (`java/`, `hr.hrg.socutil`) is client-only, has no runtime dependencies, opens
-  `SocketChannel.open(StandardProtocolFamily.UNIX)`, and exposes the status as an exit code and a
-  signal.
+  `SocketChannel.open(StandardProtocolFamily.UNIX)`, decodes the status line into
+  `CallResult.status()`/`errorText()`, and exposes the signal behind a negative status.
 
 ## 13. Decisions and open questions
 
 **Decided for v1:** both `args` and `params`, exactly one per request; dot-separated command names
-with `sys` reserved and no aliases; the 4-byte little-endian status prefix with negative `-signal`;
-no stderr, no explicit cancel and no maximum lifetime; kill on disconnect; `cwd` authoritative and
-`env` opt-in; same-uid only; `sys.help` with `--json`/`--names`/`--info`; `tiny` migrated to the
-status header in place.
+with `sys` reserved and no aliases; the one-line `<exit> <errtext>` response with negative `-signal`;
+no separate stderr, no explicit cancel and no maximum lifetime; kill on disconnect; `cwd`
+authoritative and `env` opt-in; same-uid only; `sys.help` with `--json`/`--names`/`--info`; `tiny`
+migrated to the status line in place.
 
 Open (not blocking Step 1):
 

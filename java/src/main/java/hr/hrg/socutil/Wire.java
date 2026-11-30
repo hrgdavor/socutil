@@ -17,10 +17,10 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * The v1 wire codec: one request line and the 4-byte status header.
+ * The v1 wire codec: one request line and the one-line status response.
  *
  * <p>Request: {@code <one LF-terminated JSON line>}, then raw stdin. Response:
- * {@code <int32 little-endian status><raw stdout>}. This class owns the encoding rules and the
+ * {@code <status> <errtext>\n} followed by raw stdout. This class owns the encoding rules and the
  * validation that can be done before a byte reaches the socket, so the client class stays about
  * the connection.
  */
@@ -139,25 +139,89 @@ final class Wire {
         }
     }
 
-    /** The response header: 4-byte signed little-endian int32. */
-    static byte[] statusHeader(int status) {
-        ByteBuffer buffer = ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        buffer.putInt(status);
-        return buffer.array();
+    static final int MAX_STATUS_LINE = 1 << 20;
+
+    /** The decoded one-line response status. */
+    record Status(int status, String errorText) {
     }
 
     /**
-     * Decode a status header. A completely empty response is success ({@code 0}); one to three
-     * bytes are a truncated header and a protocol error.
+     * Encode the v1 response line: {@code <status> <errtext>\n}. LF, CR and NUL are replaced by
+     * spaces so the line stays one line; an empty errtext still leaves the trailing space.
      */
-    static int decodeStatus(byte[] header) throws ProtocolException {
-        if (header.length == 0) {
-            return 0;
+    static byte[] statusLine(int status, String errorText) {
+        String text = errorText == null ? "" : errorText;
+        int end = text.length();
+        while (end > 0) {
+            char c = text.charAt(end - 1);
+            if (c == '\n' || c == '\r') {
+                end--;
+            } else {
+                break;
+            }
         }
-        if (header.length != 4) {
-            throw new ProtocolException("truncated status header: " + header.length + " of 4 bytes");
+        StringBuilder line = new StringBuilder();
+        line.append(status).append(' ');
+        for (int i = 0; i < end; i++) {
+            char c = text.charAt(i);
+            line.append(c == '\n' || c == '\r' || c == 0 ? ' ' : c);
         }
-        return ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt();
+        line.append('\n');
+        return line.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Decode one status line (without its LF). A null/empty line is status 1 with no errtext.
+     * A non-numeric first token makes the whole line errtext with an assumed status 1.
+     */
+    static Status decodeStatusLine(byte[] line) throws ProtocolException {
+        if (line == null || line.length == 0) {
+            return new Status(1, "");
+        }
+        String text = utf8Strict(line);
+        int space = text.indexOf(' ');
+        String token = space < 0 ? text : text.substring(0, space);
+        Integer status = parseStatusToken(token);
+        if (status == null) {
+            return new Status(1, text);
+        }
+        return new Status(status, space < 0 ? "" : text.substring(space + 1));
+    }
+
+    private static Integer parseStatusToken(String token) {
+        if (token.isEmpty()) {
+            return null;
+        }
+        int i = 0;
+        if (token.charAt(0) == '-') {
+            i = 1;
+            if (i == token.length()) {
+                return null;
+            }
+        }
+        for (; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+        }
+        try {
+            return Integer.parseInt(token);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String utf8Strict(byte[] bytes) throws ProtocolException {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            throw new ProtocolException("the status line is not valid UTF-8", e);
+        }
     }
 
     private static void checkText(String value, String what) throws ProtocolException {

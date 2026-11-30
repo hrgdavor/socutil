@@ -3,8 +3,8 @@
 //! The v1 command server: an `AF_UNIX` listener, one call per connection.
 //!
 //! This is the server half of TINY-PROTOCOL.md. A connection carries exactly one LF-terminated
-//! JSON request line followed by raw stdin; the reply is a 4-byte signed little-endian `int32`
-//! status followed by raw stdout. There is no stderr channel, no frame and no trailer.
+//! JSON request line followed by raw stdin; the reply is one `<exit> <errtext>` status line
+//! followed by raw stdout. There is no separate stderr channel, no frame and no trailer.
 //!
 //! The implementation is deliberately one request per connection:
 //!
@@ -32,9 +32,9 @@ pub const max_preamble: usize = 1 << 20;
 pub const max_args: usize = 4096;
 pub const max_env: usize = 4096;
 pub const max_params: usize = 4096;
-/// The status a request-level rejection carries. It is the same 2 that `tiny` uses for a usage
-/// error, and it is positive because v1 defines only exit codes and signals.
-pub const protocol_error_status: i32 = 2;
+/// A protocol rejection uses the bare errtext form: the server writes no code, and the client
+/// assumes this status (TINY-PROTOCOL.md §5).
+pub const assumed_error_status: i32 = 1;
 
 pub const EnvEntry = registry.EnvEntry;
 
@@ -646,24 +646,43 @@ fn readPreamble(reader: *Io.Reader) RequestError![]u8 {
     return line;
 }
 
-fn writeStatus(writer: *Io.Writer, status: i32) !void {
-    var header: [4]u8 = undefined;
-    std.mem.writeInt(i32, &header, status, .little);
-    try writer.writeAll(&header);
+/// Drop trailing line terminators and NULs, then replace LF, CR and NUL with spaces. The status
+/// line must stay one line; spaces inside (and trailing spaces the caller wrote) are preserved.
+fn writeSanitized(writer: *Io.Writer, text: []const u8) !void {
+    var end = text.len;
+    while (end > 0) {
+        const c = text[end - 1];
+        if (c == '\n' or c == '\r') {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    for (text[0..end]) |c| {
+        try writer.writeByte(if (c == '\n' or c == '\r' or c == 0) ' ' else c);
+    }
 }
 
-fn writeStatusAndText(writer: *Io.Writer, status: i32, text: []const u8) !void {
-    try writeStatus(writer, status);
-    try writer.writeAll(text);
-    try writer.flush();
+/// Write the v1 status line: `<status> <sanitized errtext>\n`. Even an empty errtext keeps the
+/// trailing space (`0 \n`), so the line always has the two accepted forms.
+pub fn writeStatusLine(writer: *Io.Writer, status: i32, errtext: []const u8) !void {
+    try writer.print("{d} ", .{status});
+    try writeSanitized(writer, errtext);
+    try writer.writeByte('\n');
 }
 
-/// A rejection before there is a writer to keep around. The status is the v1 protocol-error
-/// status; the text is the only place the reason is visible (there is no stderr channel).
+/// A protocol rejection is the bare errtext form, with no code; a client assumes status 1.
+pub fn writeErrorLine(writer: *Io.Writer, errtext: []const u8) !void {
+    try writeSanitized(writer, errtext);
+    try writer.writeByte('\n');
+}
+
+/// A rejection before there is a writer to keep around.
 fn respondError(io: Io, stream: net.Stream, text: []const u8) void {
     var buffer: [4096]u8 = undefined;
     var writer = stream.writer(io, &buffer);
-    writeStatusAndText(&writer.interface, protocol_error_status, text) catch {};
+    writeErrorLine(&writer.interface, text) catch {};
+    writer.interface.flush() catch {};
 }
 
 pub fn handleConnection(
@@ -729,7 +748,8 @@ fn handleConnectionInner(
             diagnostics.items
         else
             requestErrorText(if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRequest);
-        writeStatusAndText(&writer.interface, protocol_error_status, text) catch {};
+        writeErrorLine(&writer.interface, text) catch {};
+        writer.interface.flush() catch {};
         return;
     };
     defer prepared.deinit(allocator);
@@ -746,10 +766,10 @@ fn handleConnectionInner(
     };
 
     if (prepared.command.descriptor.streaming) {
-        // A streaming command cannot report a later failure in the header: status 0 is written
+        // A streaming command cannot report a later failure in the status line: `0 \n` is written
         // before the first output byte (TINY-PROTOCOL.md §5). The daemon made this choice in
         // the descriptor; a caller that needs the real code asks for a buffered command.
-        writeStatus(&writer.interface, 0) catch return;
+        writeStatusLine(&writer.interface, 0, "") catch return;
         writer.interface.flush() catch return;
         _ = registry.invoke(&prepared, &context, &diagnostics);
         // The handler may have left its last chunk in the writer's buffer; the response ends
@@ -763,12 +783,10 @@ fn handleConnectionInner(
     context.out = .{ .writer = &buffered.writer, .canceled = &canceled };
 
     const status = registry.invoke(&prepared, &context, &diagnostics);
-    if (status != 0 and diagnostics.items.len != 0) {
-        // There is no stderr channel; the failure text belongs on stdout.
-        buffered.writer.writeAll(diagnostics.items) catch {};
-    }
 
-    writeStatus(&writer.interface, status) catch return;
+    // The status line is the only error channel. A buffered handler's diagnostics go there, never
+    // into stdout; stdout stays exactly what the handler wrote.
+    writeStatusLine(&writer.interface, status, diagnostics.items) catch return;
     writer.interface.writeAll(buffered.written()) catch return;
     writer.interface.flush() catch return;
 }

@@ -98,7 +98,7 @@ fn printServeUsage() void {
         \\usage: socutil serve [--socket] <socket-path>
         \\
         \\Serves the v1 command protocol on a unix-domain socket: one LF-terminated
-        \\JSON request line, then raw stdin; a 4-byte status header, then raw stdout.
+        \\JSON request line, then raw stdin; one `<exit> <errtext>` status line, then raw stdout.
         \\This is the dev/test daemon, not the HTTP UI. Its registry is the built-in
         \\development one: `echo`, `status` and `sys.help`.
         \\

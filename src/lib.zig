@@ -19,7 +19,7 @@
 //! | `server`   | the HTTP routing, the SSE tail, the WebSocket tunnel, the session lifecycle |
 //! | `sockets`  | the unix-socket discovery: `Dir`, `Entry`, `Scan`, `makeName`, `scan`      |
 //! | `registry` | the command registry: `Command`, `Descriptor`, `Registry`, both binders   |
-//! | `serve`    | the v1 command server: listener, request parser, status header, dev registry |
+//! | `serve`    | the v1 command server: listener, request parser, status line, dev registry     |
 //!
 //! `run` owns its own arena, so a caller only needs the I/O handle, a general-purpose allocator,
 //! and a `Config`. The directories in `Config.dirs` are scanned fresh on every request, so a

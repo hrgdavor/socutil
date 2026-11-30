@@ -7,7 +7,6 @@ import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -37,22 +36,24 @@ final class FakeDaemon implements AutoCloseable {
 
     /**
      * A full response. {@code raw} is written as-is, which is how a test can produce an empty or
-     * truncated header; {@link #status(int, byte[])} builds the normal header plus stdout.
+     * unterminated status line; {@link #status(int, String, byte[])} builds the normal status line
+     * plus stdout.
      */
     record Response(byte[] raw) {
         static Response raw(byte[] bytes) {
             return new Response(bytes.clone());
         }
 
-        static Response status(int status, byte[] stdout) {
-            ByteBuffer buffer = ByteBuffer.allocate(4 + stdout.length).order(ByteOrder.LITTLE_ENDIAN);
-            buffer.putInt(status);
-            buffer.put(stdout);
-            return new Response(buffer.array());
+        static Response status(int status, String errorText, byte[] stdout) {
+            byte[] line = Wire.statusLine(status, errorText);
+            byte[] response = new byte[line.length + stdout.length];
+            System.arraycopy(line, 0, response, 0, line.length);
+            System.arraycopy(stdout, 0, response, line.length, stdout.length);
+            return new Response(response);
         }
 
-        static Response status(int status, String stdout) {
-            return status(status, stdout.getBytes(StandardCharsets.UTF_8));
+        static Response status(int status, String errorText, String stdout) {
+            return status(status, errorText, stdout.getBytes(StandardCharsets.UTF_8));
         }
     }
 

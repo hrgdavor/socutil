@@ -94,7 +94,10 @@ const fail_descriptor = reg.Descriptor{
 
 fn fail_handler(context: *reg.Context) anyerror!i32 {
     try context.print("failed\n", .{});
-    return 1;
+    // A command failure with output: the framework writes the status line
+    // `1 command failed: FixtureFailure`, then the buffered stdout. This is the conformance case
+    // for the `<code> <errtext>` form.
+    return error.FixtureFailure;
 }
 
 const signal_descriptor = reg.Descriptor{

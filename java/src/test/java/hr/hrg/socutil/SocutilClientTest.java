@@ -53,13 +53,14 @@ class SocutilClientTest {
 
     @Test
     void argvCallEncodesAndDecodes() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "out"));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", "out"));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             CallResult result = client.call("scan", List.of("--limit", "10", "."), null, stdout);
 
             assertEquals(0, result.status());
             assertTrue(result.success());
+            assertEquals("", result.errorText());
             assertEquals(3, result.stdoutBytes());
             assertEquals("out", stdout.toString(UTF_8));
         }
@@ -73,7 +74,7 @@ class SocutilClientTest {
 
     @Test
     void namedCallEncodesNamedParamsAndReadsASignal() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(-11, "boom"));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(-11, "signal", "boom"));
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("limit", 10L);
         params.put("verbose", true);
@@ -84,6 +85,7 @@ class SocutilClientTest {
             CallResult result = client.call("scan", params, null, stdout);
 
             assertEquals(-11, result.status());
+            assertEquals("signal", result.errorText());
             assertEquals(11, result.signal().orElseThrow());
             assertTrue(result.exitCode().isEmpty());
             assertEquals("boom", stdout.toString(UTF_8));
@@ -96,38 +98,63 @@ class SocutilClientTest {
 
     @Test
     void aPositiveStatusIsAnExitCode() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(7, ""));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(7, "", ""));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             CallResult result = client.call("status", Map.of("code", 7));
             assertEquals(7, result.status());
+            assertEquals("", result.errorText());
             assertEquals(7, result.exitCode().orElseThrow());
             assertTrue(result.signal().isEmpty());
         }
     }
 
     @Test
-    void aCompletelyEmptyResponseIsSuccess() throws Exception {
+    void aCompletelyEmptyResponseIsFailure() throws Exception {
         daemon = FakeDaemon.start(request -> FakeDaemon.Response.raw(new byte[0]));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             CallResult result = client.call("empty", List.of());
-            assertEquals(0, result.status());
+            assertEquals(1, result.status());
+            assertEquals("", result.errorText());
             assertEquals(0, result.stdoutBytes());
         }
     }
 
     @Test
-    void aTruncatedHeaderIsAProtocolError() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.raw(new byte[] {0, 0}));
+    void aWellFormedEmptyResultIsSuccess() throws Exception {
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", ""));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
-            ProtocolException error = assertThrows(ProtocolException.class,
-                    () -> client.call("empty", List.of()));
-            assertTrue(error.getMessage().contains("truncated status header"));
+            CallResult result = client.call("empty", List.of());
+            assertEquals(0, result.status());
+            assertEquals("", result.errorText());
+            assertEquals(0, result.stdoutBytes());
+        }
+    }
+
+    @Test
+    void aStatusLineWithoutLfIsStillParsed() throws Exception {
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.raw("12 boom".getBytes(UTF_8)));
+        try (SocutilClient client = SocutilClient.connect(daemon.path())) {
+            CallResult result = client.call("empty", List.of());
+            assertEquals(12, result.status());
+            assertEquals("boom", result.errorText());
+            assertEquals(0, result.stdoutBytes());
+        }
+    }
+
+    @Test
+    void aBareErrtextLineAssumesStatusOne() throws Exception {
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.raw("unknown command: nope\n".getBytes(UTF_8)));
+        try (SocutilClient client = SocutilClient.connect(daemon.path())) {
+            CallResult result = client.call("nope", List.of());
+            assertEquals(1, result.status());
+            assertEquals("unknown command: nope", result.errorText());
+            assertEquals(0, result.stdoutBytes());
         }
     }
 
     @Test
     void stdinIsRelayedAndStdoutIsCopied() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, request.body()));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", request.body()));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             CallResult result = client.call(
@@ -145,7 +172,7 @@ class SocutilClientTest {
         daemon = FakeDaemon.start(request -> {
             assertTrue(request.line().contains("\"command\":\"sys.help\""));
             assertTrue(request.line().contains("\"args\":[\"--json\"]"));
-            return FakeDaemon.Response.status(0, SCHEMA);
+            return FakeDaemon.Response.status(0, "", SCHEMA);
         });
 
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
@@ -176,7 +203,7 @@ class SocutilClientTest {
 
     @Test
     void helpConvenienceDelegatesToSchema() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, SCHEMA));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", SCHEMA));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             assertEquals("scan", client.help("scan").orElseThrow().name());
             assertTrue(client.help("nope").isEmpty());
@@ -185,30 +212,32 @@ class SocutilClientTest {
 
     @Test
     void commandFailureIsAResultNotAnException() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(2, "unknown command: nope\n"));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(2, "unknown command: nope", ""));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             CallResult result = client.call("nope", List.of(), null, stdout);
 
             assertEquals(2, result.status());
             assertFalse(result.success());
-            assertEquals("unknown command: nope\n", stdout.toString(UTF_8));
+            assertEquals("unknown command: nope", result.errorText());
+            assertEquals("", stdout.toString(UTF_8));
         }
     }
 
     @Test
     void schemaThrowsWhenTheDaemonRejectsIntrospection() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(2, "unknown command: sys.help\n"));
+        daemon = FakeDaemon.start(
+                request -> FakeDaemon.Response.raw("unknown command: sys.help\n".getBytes(UTF_8)));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {
             ProtocolException error = assertThrows(ProtocolException.class, client::schema);
-            assertTrue(error.getMessage().contains("status 2"));
+            assertTrue(error.getMessage().contains("status 1"));
             assertTrue(error.getMessage().contains("unknown command"));
         }
     }
 
     @Test
     void cwdAndEnvAreEncoded() throws Exception {
-        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, ""));
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", ""));
         Path cwd = Path.of("").toAbsolutePath();
         try (SocutilClient client = SocutilClient.connect(daemon.path())
                 .withCwd(cwd)

@@ -5,24 +5,31 @@ package hr.hrg.socutil;
 import java.util.OptionalInt;
 
 /**
- * The result of one v1 call: the status header and how many stdout bytes were relayed.
+ * The result of one v1 call: the status line and how many stdout bytes were relayed.
  *
  * <p>The status is the protocol's signed int32: {@code 0} is success, a positive value is an exit
- * code, and a negative value is {@code -signal}. The two interpretations are exposed separately so
- * a caller never has to remember the mapping.
+ * code, and a negative value is {@code -signal}. {@link #errorText()} is the daemon's diagnostic
+ * text from the status line; it is not a second output stream.
  */
 public final class CallResult {
     private final int status;
+    private final String errorText;
     private final long stdoutBytes;
 
-    CallResult(int status, long stdoutBytes) {
+    CallResult(int status, String errorText, long stdoutBytes) {
         this.status = status;
+        this.errorText = errorText == null ? "" : errorText;
         this.stdoutBytes = stdoutBytes;
     }
 
-    /** The raw signed int32 from the header. */
+    /** The raw signed int32 from the status line. */
     public int status() {
         return status;
+    }
+
+    /** The daemon's error/diagnostic text from the status line; empty when absent. */
+    public String errorText() {
+        return errorText;
     }
 
     /** {@code true} only for status {@code 0}. */
@@ -52,13 +59,14 @@ public final class CallResult {
         return OptionalInt.of((int) Math.min(signal, Integer.MAX_VALUE));
     }
 
-    /** How many stdout bytes followed the header (counted even when the sink was null). */
+    /** How many stdout bytes followed the status line (counted even when the sink was null). */
     public long stdoutBytes() {
         return stdoutBytes;
     }
 
     @Override
     public String toString() {
-        return "CallResult[status=" + status + ", stdoutBytes=" + stdoutBytes + "]";
+        return "CallResult[status=" + status + ", errorText=" + errorText
+                + ", stdoutBytes=" + stdoutBytes + "]";
     }
 }

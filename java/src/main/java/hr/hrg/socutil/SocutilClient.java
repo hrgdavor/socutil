@@ -9,7 +9,6 @@ import java.io.OutputStream;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -39,9 +38,9 @@ import java.util.Optional;
  * named params. A request carries exactly one of them. There is no client-side flag parsing:
  * argv strings go to the daemon verbatim.
  *
- * <p><strong>Status.</strong> The response header is decoded into {@link CallResult}; a positive
- * status is an exit code and a negative status is {@code -signal}. There is no stderr stream:
- * diagnostics arrive as stdout bytes.
+ * <p><strong>Status.</strong> The first response line is decoded into {@link CallResult}; a positive
+ * or zero value is an exit code and a negative value is {@code -signal}. {@link CallResult#errorText()}
+ * carries the line's diagnostic text; there is no separate stderr stream.
  */
 public final class SocutilClient implements AutoCloseable {
     private static final int COPY_BUFFER = 8192;
@@ -112,16 +111,17 @@ public final class SocutilClient implements AutoCloseable {
     /**
      * Fetch and parse {@code sys.help --json}.
      *
-     * <p>A daemon is allowed to omit introspection. It then answers unknown method (status 2) and
-     * this method throws {@link ProtocolException} carrying that text, which the caller can use to
-     * degrade gracefully.
+     * <p>A daemon is allowed to omit introspection. It then answers a rejection line (assumed
+     * status 1) and this method throws {@link ProtocolException} carrying that text, which the
+     * caller can use to degrade gracefully.
      */
     public Schema schema() throws IOException {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         CallResult result = call("sys.help", List.of("--json"), null, stdout);
         String text = stdout.toString(StandardCharsets.UTF_8);
         if (!result.success()) {
-            throw new ProtocolException("sys.help failed with status " + result.status() + ": " + text.strip());
+            throw new ProtocolException(
+                    "sys.help failed with status " + result.status() + ": " + result.errorText());
         }
         return Schema.fromJson(text);
     }
@@ -155,25 +155,71 @@ public final class SocutilClient implements AutoCloseable {
             }
 
             try {
-                byte[] header = new byte[4];
-                int read = readFully(channel, header);
-                int status;
-                if (read == 0) {
-                    // The "nothing sent" rule: a completely empty response is status 0.
-                    status = 0;
-                } else if (read < 4) {
-                    throw new ProtocolException("truncated status header: " + read + " of 4 bytes");
-                } else {
-                    status = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                StatusLineAndRemainder header = readStatusLine(channel);
+                Wire.Status parsed = Wire.decodeStatusLine(header.line());
+
+                long copied = 0;
+                if (header.remainder().length != 0) {
+                    if (stdout != null) {
+                        stdout.write(header.remainder());
+                    }
+                    copied += header.remainder().length;
                 }
-                long copied = copyStdout(channel, stdout);
-                return new CallResult(status, copied);
+                copied += copyStdout(channel, stdout);
+                return new CallResult(parsed.status(), parsed.errorText(), copied);
             } finally {
                 if (pump != null) {
                     pump.interrupt();
                 }
             }
         }
+    }
+
+    private record StatusLineAndRemainder(byte[] line, byte[] remainder) {
+    }
+
+    /**
+     * Read one LF-terminated status line and preserve every byte after the LF. The line is bounded
+     * by {@link Wire#MAX_STATUS_LINE}; a missing LF before close means the bytes so far are the
+     * whole line, and a completely empty response is an empty line (status 1).
+     */
+    private static StatusLineAndRemainder readStatusLine(SocketChannel channel) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        ByteBuffer buffer = ByteBuffer.allocate(COPY_BUFFER);
+        while (true) {
+            int n = channel.read(buffer);
+            if (n < 0) {
+                break;
+            }
+            if (n == 0) {
+                continue;
+            }
+            buffer.flip();
+            int limit = buffer.limit();
+            int lf = -1;
+            for (int i = 0; i < limit; i++) {
+                if (buffer.get(i) == '\n') {
+                    lf = i;
+                    break;
+                }
+            }
+            if (lf >= 0) {
+                if (line.size() + lf > Wire.MAX_STATUS_LINE) {
+                    throw new ProtocolException("the status line exceeds " + Wire.MAX_STATUS_LINE + " bytes");
+                }
+                line.write(buffer.array(), 0, lf);
+                int remainderLength = limit - (lf + 1);
+                byte[] remainder = new byte[remainderLength];
+                System.arraycopy(buffer.array(), lf + 1, remainder, 0, remainderLength);
+                return new StatusLineAndRemainder(line.toByteArray(), remainder);
+            }
+            line.write(buffer.array(), 0, limit);
+            if (line.size() > Wire.MAX_STATUS_LINE) {
+                throw new ProtocolException("the status line exceeds " + Wire.MAX_STATUS_LINE + " bytes");
+            }
+            buffer.clear();
+        }
+        return new StatusLineAndRemainder(line.toByteArray(), new byte[0]);
     }
 
     private SocketChannel open() throws IOException {
@@ -216,18 +262,6 @@ public final class SocutilClient implements AutoCloseable {
         while (buffer.hasRemaining()) {
             channel.write(buffer);
         }
-    }
-
-    private static int readFully(SocketChannel channel, byte[] destination) throws IOException {
-        int total = 0;
-        while (total < destination.length) {
-            int n = channel.read(ByteBuffer.wrap(destination, total, destination.length - total));
-            if (n < 0) {
-                break;
-            }
-            total += n;
-        }
-        return total;
     }
 
     private static long copyStdout(SocketChannel channel, OutputStream stdout) throws IOException {

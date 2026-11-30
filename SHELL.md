@@ -86,10 +86,10 @@ In command mode `tiny` writes one JSON line:
 `command` is the method that was called, `args` are its arguments, `cwd` is the caller's working
 directory and `env` is the process environment. `--no-env` omits the `env` key. `tiny`'s own
 options (`--socket`, `-t`, `--no-env`) are consumed, not sent. After the line, `tiny` relays stdin
-to the socket and the response to stdout. The response begins with a 4-byte status: `tiny` exits
-with it — a positive status passes through, a negative status (`-signal`) becomes
-`128 + signal`, so a SIGSEGV is 139. There is no stderr channel in the protocol; a command's
-diagnostics are its stdout.
+to the socket and the response to stdout. The response begins with one `<exit> <errtext>` status
+line: `tiny` exits with it — a positive status passes through, a negative status (`-signal`) becomes
+`128 + signal`, so a SIGSEGV is 139 — and writes `errtext` to stderr. There is no separate stderr
+channel in the protocol; a command's stdout follows the line unchanged.
 
 The endpoint comes from `--socket` or `TINY_SOCKET` and is not part of the JSON. The full wire
 contract is [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and the descriptor/`sys.help` pattern is

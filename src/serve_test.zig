@@ -217,11 +217,45 @@ fn acceptThread(server: *TestServer) void {
 
 const Response = struct {
     status: i32,
-    /// The whole response, status header included.
+    errtext: []const u8,
+    stdout: []const u8,
+    /// The whole response, so the slices above stay alive.
     bytes: []u8,
 
-    fn stdout(self: Response) []const u8 {
-        return if (self.bytes.len >= 4) self.bytes[4..] else &.{};
+    fn parse(bytes: []u8) Response {
+        if (bytes.len == 0) {
+            return .{ .status = 1, .errtext = "", .stdout = "", .bytes = bytes };
+        }
+        const lf = std.mem.indexOfScalar(u8, bytes, '\n');
+        const line = if (lf) |at| bytes[0..at] else bytes;
+        const stdout = if (lf) |at| bytes[at + 1 ..] else &.{};
+        const space = std.mem.indexOfScalar(u8, line, ' ');
+        const token = if (space) |at| line[0..at] else line;
+
+        var valid = token.len != 0;
+        var i: usize = 0;
+        if (valid and token[0] == '-') {
+            i = 1;
+            if (i == token.len) valid = false;
+        }
+        if (valid) {
+            for (token[i..]) |c| {
+                if (!std.ascii.isDigit(c)) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        const status = if (valid) (std.fmt.parseInt(i32, token, 10) catch null) else null;
+        if (status == null) {
+            return .{ .status = 1, .errtext = line, .stdout = stdout, .bytes = bytes };
+        }
+        return .{
+            .status = status.?,
+            .errtext = if (space) |at| line[at + 1 ..] else &.{},
+            .stdout = stdout,
+            .bytes = bytes,
+        };
     }
 };
 
@@ -245,17 +279,7 @@ fn call(
     var read_buffer: [8192]u8 = undefined;
     var reader = stream.reader(io, &read_buffer);
     const bytes = try reader.interface.allocRemaining(std.testing.allocator, .unlimited);
-    errdefer std.testing.allocator.free(bytes);
-
-    if (bytes.len == 0) return .{ .status = 0, .bytes = bytes };
-    if (bytes.len < 4) {
-        std.testing.allocator.free(bytes);
-        return error.TruncatedStatusHeader;
-    }
-    return .{
-        .status = std.mem.readInt(i32, bytes[0..4], .little),
-        .bytes = bytes,
-    };
+    return Response.parse(bytes);
 }
 
 fn freeResponse(response: Response) void {
@@ -357,7 +381,7 @@ test "argv and named params produce the same result over the socket" {
     );
     defer freeResponse(from_args);
     try std.testing.expectEqual(@as(i32, 0), from_args.status);
-    try std.testing.expectEqualStrings(expected, from_args.stdout());
+    try std.testing.expectEqualStrings(expected, from_args.stdout);
 
     const from_params = try call(
         server.path,
@@ -366,10 +390,10 @@ test "argv and named params produce the same result over the socket" {
     );
     defer freeResponse(from_params);
     try std.testing.expectEqual(@as(i32, 0), from_params.status);
-    try std.testing.expectEqualStrings(expected, from_params.stdout());
+    try std.testing.expectEqualStrings(expected, from_params.stdout);
 }
 
-test "the status header carries success, exit codes and -signal" {
+test "the status line carries success, exit codes and -signal" {
     var reg = try testRegistry();
     defer reg.deinit();
     const server = try TestServer.start(&reg, 3);
@@ -378,15 +402,18 @@ test "the status header carries success, exit codes and -signal" {
     const empty = try call(server.path, "{\"v\":1,\"command\":\"empty\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(empty);
     try std.testing.expectEqual(@as(i32, 0), empty.status);
-    try std.testing.expectEqualStrings("", empty.stdout());
+    try std.testing.expectEqualStrings("", empty.errtext);
+    try std.testing.expectEqualStrings("", empty.stdout);
 
     const failed = try call(server.path, "{\"v\":1,\"command\":\"status\",\"args\":[\"--code\",\"7\"],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(failed);
     try std.testing.expectEqual(@as(i32, 7), failed.status);
+    try std.testing.expectEqualStrings("", failed.errtext);
 
     const killed = try call(server.path, "{\"v\":1,\"command\":\"signal\",\"args\":[\"--sig\",\"11\"],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(killed);
     try std.testing.expectEqual(@as(i32, -11), killed.status);
+    try std.testing.expectEqualStrings("", killed.errtext);
 }
 
 test "stdin bytes after the request line are preserved" {
@@ -403,7 +430,7 @@ test "stdin bytes after the request line are preserved" {
     );
     defer freeResponse(response);
     try std.testing.expectEqual(@as(i32, 0), response.status);
-    try std.testing.expectEqualStrings(body, response.stdout());
+    try std.testing.expectEqualStrings(body, response.stdout);
 }
 
 test "sys.help has --names, --info, --json and a default" {
@@ -416,22 +443,22 @@ test "sys.help has --names, --info, --json and a default" {
     defer freeResponse(names);
     try std.testing.expectEqualStrings(
         "args\necho\nempty\nsignal\nstatus\nstream\nsys.help\n",
-        names.stdout(),
+        names.stdout,
     );
 
     const info = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--info\"],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(info);
-    try std.testing.expect(std.mem.startsWith(u8, info.stdout(), "args\tPrint the bound values"));
-    try std.testing.expect(std.mem.endsWith(u8, info.stdout(), "sys.help\tDescribe the commands this daemon serves\n"));
+    try std.testing.expect(std.mem.startsWith(u8, info.stdout, "args\tPrint the bound values"));
+    try std.testing.expect(std.mem.endsWith(u8, info.stdout, "sys.help\tDescribe the commands this daemon serves\n"));
 
     const default_mode = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(default_mode);
-    try std.testing.expectEqualStrings(info.stdout(), default_mode.stdout());
+    try std.testing.expectEqualStrings(info.stdout, default_mode.stdout);
 
     const json = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--json\"],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(json);
     try std.testing.expectEqual(@as(i32, 0), json.status);
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json.stdout(), .{});
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json.stdout, .{});
     defer parsed.deinit();
     try std.testing.expectEqual(@as(i64, 1), parsed.value.object.get("schema").?.integer);
     try std.testing.expectEqualStrings("socutil-test", parsed.value.object.get("daemon").?.object.get("name").?.string);
@@ -442,7 +469,7 @@ test "sys.help has --names, --info, --json and a default" {
     try std.testing.expectEqual(@as(usize, 3), sys_help_params.len);
 }
 
-test "a malformed or unknown request gets status 2 and a reason" {
+test "a malformed or unknown request is an errtext line with assumed status 1" {
     var reg = try testRegistry();
     defer reg.deinit();
     const server = try TestServer.start(&reg, 5);
@@ -454,28 +481,33 @@ test "a malformed or unknown request gets status 2 and a reason" {
         "",
     );
     defer freeResponse(both);
-    try std.testing.expectEqual(@as(i32, 2), both.status);
-    try std.testing.expect(std.mem.indexOf(u8, both.stdout(), "exactly one") != null);
+    try std.testing.expectEqual(@as(i32, 1), both.status);
+    try std.testing.expect(std.mem.indexOf(u8, both.errtext, "exactly one") != null);
+    try std.testing.expectEqualStrings("", both.stdout);
 
     const unknown = try call(server.path, "{\"v\":1,\"command\":\"nope\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(unknown);
-    try std.testing.expectEqual(@as(i32, 2), unknown.status);
-    try std.testing.expect(std.mem.indexOf(u8, unknown.stdout(), "unknown command") != null);
+    try std.testing.expectEqual(@as(i32, 1), unknown.status);
+    try std.testing.expect(std.mem.indexOf(u8, unknown.errtext, "unknown command") != null);
+    try std.testing.expectEqualStrings("", unknown.stdout);
 
     const bad_name = try call(server.path, "{\"v\":1,\"command\":\"a/b\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(bad_name);
-    try std.testing.expectEqual(@as(i32, 2), bad_name.status);
-    try std.testing.expect(std.mem.indexOf(u8, bad_name.stdout(), "command name") != null);
+    try std.testing.expectEqual(@as(i32, 1), bad_name.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_name.errtext, "command name") != null);
+    try std.testing.expectEqualStrings("", bad_name.stdout);
 
     const bad_json = try call(server.path, "{\"v\":1,\n", "");
     defer freeResponse(bad_json);
-    try std.testing.expectEqual(@as(i32, 2), bad_json.status);
-    try std.testing.expect(std.mem.indexOf(u8, bad_json.stdout(), "malformed JSON") != null);
+    try std.testing.expectEqual(@as(i32, 1), bad_json.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_json.errtext, "malformed JSON") != null);
+    try std.testing.expectEqualStrings("", bad_json.stdout);
 
     const bad_flag = try call(server.path, "{\"v\":1,\"command\":\"args\",\"args\":[\"--nope\"],\"cwd\":\"/tmp\"}\n", "");
     defer freeResponse(bad_flag);
-    try std.testing.expectEqual(@as(i32, 2), bad_flag.status);
-    try std.testing.expect(std.mem.indexOf(u8, bad_flag.stdout(), "unknown flag") != null);
+    try std.testing.expectEqual(@as(i32, 1), bad_flag.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_flag.errtext, "unknown flag") != null);
+    try std.testing.expectEqualStrings("", bad_flag.stdout);
 }
 
 test "sys.help rejects a conflicting mode flag" {
@@ -491,7 +523,8 @@ test "sys.help rejects a conflicting mode flag" {
     );
     defer freeResponse(response);
     try std.testing.expectEqual(@as(i32, 2), response.status);
-    try std.testing.expect(std.mem.indexOf(u8, response.stdout(), "at most one") != null);
+    try std.testing.expectEqualStrings("", response.errtext);
+    try std.testing.expect(std.mem.indexOf(u8, response.stdout, "at most one") != null);
 }
 
 test "a client disconnect stops a streaming handler" {
@@ -506,21 +539,24 @@ test "a client disconnect stops a streaming handler" {
     const io = std.testing.io;
     const address = try net.UnixAddress.init(server.path);
     const stream = try address.connect(io);
+    var stream_closed = false;
+    defer if (!stream_closed) stream.close(io);
+
     var write_buffer: [1024]u8 = undefined;
     var writer = stream.writer(io, &write_buffer);
     try writer.interface.writeAll("{\"v\":1,\"command\":\"stream\",\"args\":[],\"cwd\":\"/tmp\"}\n");
     try writer.interface.flush();
 
-    var header: [4]u8 = undefined;
     var read_buffer: [1024]u8 = undefined;
     var reader = stream.reader(io, &read_buffer);
-    try reader.interface.readSliceAll(&header);
-    try std.testing.expectEqual(@as(i32, 0), std.mem.readInt(i32, &header, .little));
+    const status_line = try reader.interface.takeDelimiterInclusive('\n');
+    try std.testing.expectEqualStrings("0 \n", status_line);
     _ = try reader.interface.take(1);
 
     // Close without reading the rest: the server's next write/flush fails, which is the
     // cooperative kill a long-running handler sees through `Context.out`.
     stream.close(io);
+    stream_closed = true;
 
     var waited_ms: usize = 0;
     while (!stream_stopped.load(.acquire) and waited_ms < 5000) : (waited_ms += 10) {

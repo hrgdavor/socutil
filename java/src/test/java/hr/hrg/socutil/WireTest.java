@@ -98,22 +98,30 @@ class WireTest {
     }
 
     @Test
-    void encodesTheStatusHeaderAsLittleEndianInt32() {
-        assertArrayEquals(new byte[] {0, 0, 0, 0}, Wire.statusHeader(0));
-        assertArrayEquals(new byte[] {7, 0, 0, 0}, Wire.statusHeader(7));
-        assertArrayEquals(new byte[] {(byte) 0xf5, (byte) 0xff, (byte) 0xff, (byte) 0xff}, Wire.statusHeader(-11));
+    void encodesTheStatusLine() {
+        assertArrayEquals("0 \n".getBytes(UTF_8), Wire.statusLine(0, ""));
+        assertArrayEquals("7 \n".getBytes(UTF_8), Wire.statusLine(7, ""));
+        assertArrayEquals("-11 \n".getBytes(UTF_8), Wire.statusLine(-11, ""));
+        assertArrayEquals("1 boom\n".getBytes(UTF_8), Wire.statusLine(1, "boom"));
+        // LF, CR and NUL stay on one line.
+        assertArrayEquals("1 a b c d\n".getBytes(UTF_8), Wire.statusLine(1, "a\nb\rc\u0000d"));
     }
 
     @Test
-    void decodesStatusAndTreatsAnEmptyResponseAsZero() throws Exception {
-        assertEquals(0, Wire.decodeStatus(new byte[0]));
-        assertEquals(0, Wire.decodeStatus(Wire.statusHeader(0)));
-        assertEquals(7, Wire.decodeStatus(Wire.statusHeader(7)));
-        assertEquals(-11, Wire.decodeStatus(Wire.statusHeader(-11)));
+    void decodesTheStatusLineForms() throws Exception {
+        assertEquals(new Wire.Status(1, ""), Wire.decodeStatusLine(null));
+        assertEquals(new Wire.Status(1, ""), Wire.decodeStatusLine(new byte[0]));
+        assertEquals(new Wire.Status(0, ""), Wire.decodeStatusLine("0 ".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(0, ""), Wire.decodeStatusLine("0".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(7, ""), Wire.decodeStatusLine("7 ".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(-11, ""), Wire.decodeStatusLine("-11".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(12, "boom"), Wire.decodeStatusLine("12 boom".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(0, "a  b"), Wire.decodeStatusLine("0 a  b".getBytes(UTF_8)));
 
-        ProtocolException truncated = assertThrows(ProtocolException.class,
-                () -> Wire.decodeStatus(new byte[] {0, 0, 0}));
-        assertTrue(truncated.getMessage().contains("truncated status header"));
+        // B: a non-numeric first token is the whole errtext and the assumed status is 1.
+        assertEquals(new Wire.Status(1, "boom"), Wire.decodeStatusLine("boom".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(1, "+2"), Wire.decodeStatusLine("+2".getBytes(UTF_8)));
+        assertEquals(new Wire.Status(1, " leading"), Wire.decodeStatusLine(" leading".getBytes(UTF_8)));
     }
 
     private static Map<String, Object> parseRequest(String line) throws ProtocolException {
