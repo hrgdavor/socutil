@@ -1,0 +1,378 @@
+{
+  "suite": "command-registry",
+  "version": 1,
+  "cases": [
+    {
+      "name": "args/argv",
+      "kind": "call",
+      "method": "args",
+      "shape": "args",
+      "args": [
+        "--limit",
+        "10",
+        "--tag",
+        "a",
+        "--tag",
+        "b",
+        "--verbose",
+        "."
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "path=.\nlimit=10\nverbose=true\ntags=a,b\n"
+      }
+    },
+    {
+      "name": "args/params",
+      "kind": "call",
+      "method": "args",
+      "shape": "params",
+      "params": {
+        "path": ".",
+        "limit": 10,
+        "tag": [
+          "a",
+          "b"
+        ],
+        "verbose": true
+      },
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "path=.\nlimit=10\nverbose=true\ntags=a,b\n"
+      }
+    },
+    {
+      "name": "args/defaults",
+      "kind": "call",
+      "method": "args",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "path=.\nlimit=0\nverbose=false\ntags=\n"
+      }
+    },
+    {
+      "name": "status/argv",
+      "kind": "call",
+      "method": "status",
+      "shape": "args",
+      "args": [
+        "--code",
+        "7"
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 7,
+        "stdout": ""
+      }
+    },
+    {
+      "name": "status/params",
+      "kind": "call",
+      "method": "status",
+      "shape": "params",
+      "params": {
+        "code": 7
+      },
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 7,
+        "stdout": ""
+      }
+    },
+    {
+      "name": "fail",
+      "kind": "call",
+      "method": "fail",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 1,
+        "stdout": "failed\n"
+      }
+    },
+    {
+      "name": "signal",
+      "kind": "call",
+      "method": "signal",
+      "shape": "args",
+      "args": [
+        "--sig",
+        "11"
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": -11,
+        "stdout": ""
+      }
+    },
+    {
+      "name": "empty",
+      "kind": "call",
+      "method": "empty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": ""
+      }
+    },
+    {
+      "name": "stream",
+      "kind": "call",
+      "method": "stream",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "a\nb\n"
+      }
+    },
+    {
+      "name": "echo/text",
+      "kind": "call",
+      "method": "echo",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "stdin_b64": "aGVsbG8K",
+      "expect": {
+        "status": 0,
+        "stdout": "hello\n"
+      }
+    },
+    {
+      "name": "echo/binary",
+      "kind": "call",
+      "method": "echo",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "stdin_b64": "AAECf4D/Cg==",
+      "expect": {
+        "status": 0,
+        "stdout_b64": "AAECf4D/Cg=="
+      }
+    },
+    {
+      "name": "env/set",
+      "kind": "call",
+      "method": "env",
+      "shape": "args",
+      "args": [
+        "--name",
+        "FOO"
+      ],
+      "cwd": "<ROOT>",
+      "env": {
+        "FOO": "bar"
+      },
+      "expect": {
+        "status": 0,
+        "stdout": "bar\n"
+      }
+    },
+    {
+      "name": "env/unset",
+      "kind": "call",
+      "method": "env",
+      "shape": "args",
+      "args": [
+        "--name",
+        "MISSING"
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "unset\n"
+      }
+    },
+    {
+      "name": "cwd",
+      "kind": "call",
+      "method": "cwd",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "<ROOT>\n"
+      }
+    },
+    {
+      "name": "sys.help/names",
+      "kind": "call",
+      "method": "sys.help",
+      "shape": "args",
+      "args": [
+        "--names"
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "args\ncwd\necho\nempty\nenv\nfail\nsignal\nstatus\nstream\nsys.help\n"
+      }
+    },
+    {
+      "name": "sys.help/info",
+      "kind": "call",
+      "method": "sys.help",
+      "shape": "args",
+      "args": [
+        "--info"
+      ],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "args\tPrint the bound argument values\ncwd\tPrint the request cwd\necho\tCopy stdin to stdout\nempty\tSucceed with no output\nenv\tPrint an environment value or unset\nfail\tWrite a failure message and exit 1\nsignal\tReturn a negative status for a signal\nstatus\tExit with the given status code\nstream\tWrite two lines and succeed\nsys.help\tDescribe the commands this daemon serves\n"
+      }
+    },
+    {
+      "name": "wire/unknown-method",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoibm9wZSIsImFyZ3MiOltdLCJjd2QiOiIvIn0K",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "unknown command",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/both-shapes",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJwYXJhbXMiOnt9LCJjd2QiOiIvIn0K",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "exactly one",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/neither-shape",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImN3ZCI6Ii8ifQo=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "exactly one",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/malformed-json",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLAo=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "malformed JSON",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/duplicate-key",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIiwiY3dkIjoiLyJ9Cg==",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "duplicate JSON key",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/missing-lf",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "LF",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/unknown-flag",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOlsiLS1ub3BlIl0sImN3ZCI6Ii8ifQo=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "unknown flag",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/wrong-version",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoyLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0K",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "unsupported v",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/crlf",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn0NCg==",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "invalid request",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/missing-required-param",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiZW52IiwiYXJncyI6W10sImN3ZCI6Ii8ifQo=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "missing required parameter",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/params-type",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoic3RhdHVzIiwicGFyYW1zIjp7ImNvZGUiOiJzZXZlbiJ9LCJjd2QiOiIvIn0K",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "expects a",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/invalid-command-name",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYS9iIiwiYXJncyI6W10sImN3ZCI6Ii8ifQo=",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "command name",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/empty-preamble",
+      "kind": "wire",
+      "request_b64": "Cg==",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "invalid request",
+        "close": true
+      }
+    },
+    {
+      "name": "wire/trailing-data",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoiYXJncyIsImFyZ3MiOltdLCJjd2QiOiIvIn14Cg==",
+      "expect": {
+        "status": 2,
+        "stdout_contains": "data after the JSON value",
+        "close": true
+      }
+    }
+  ]
+}

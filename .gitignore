@@ -9,3 +9,6 @@ zig-out/
 shell/*.so
 shell/tiny
 shell/cli_tiny
+
+# Java module output
+java/target/

@@ -50,7 +50,8 @@ the socket's output goes to stdout, and it exits when either side closes.
 threads. That machinery is what a transfer *can* need, and it is also what a client pays for on every
 call. `shell/cli_tiny.zig` is the same relay — both directions at once — with no `std.Io`, no threads
 and no allocator, using one `poll` loop. `tiny` also has a command mode: one JSON preamble line, then
-stdin/stdout.
+stdin/stdout, and the daemon's status as its exit code. `sys.help` is how a daemon says what it
+serves; `socutil serve` is a small development daemon that does.
 
 ```sh
 cd shell
@@ -58,9 +59,9 @@ zig build-exe -target x86_64-linux-musl -O ReleaseSmall -fstrip -fsingle-threade
     --name tiny cli_tiny.zig          # -> ./tiny, ~160 KB, statically linked
 
 # command mode: one JSON line with command, args, cwd and env; then raw stdin/stdout
-tiny --socket /path/to/socket /path/to/script.sh a b
-TINY_SOCKET=/path/to/socket tiny /path/to/script.sh a b
-tiny --no-env --socket /path/to/socket /path/to/script.sh a b   # env omitted
+tiny --socket /path/to/socket scan .
+TINY_SOCKET=/path/to/socket tiny scan .
+tiny --no-env --socket /path/to/socket scan .          # env omitted
 
 # relay: stdin to the socket, the reply to stdout
 tiny /path/to/socket < request > reply
@@ -68,24 +69,31 @@ tiny --relay /path/to/socket < request > reply
 tiny -t 500 /path/to/socket < request > reply    # give up if nothing moves for 500 ms
 ```
 
+`command` is a named method (`scan`, `git.status`), not a path; a daemon that wants scripts
+provides a `run` method and the script path is an argument. That is what makes the shebang form
+possible without treating a path as a command name:
+
+```sh
+#!/path/to/tiny --socket=/path/to/socket run
+```
+
 In command mode `tiny` writes one JSON line:
 
 ```json
-{"v":1,"command":"/path/script.sh","args":["a","b"],"cwd":"/home/me","env":{"PATH":"/usr/bin"}}
+{"v":1,"command":"scan","args":["."],"cwd":"/home/me","env":{"PATH":"/usr/bin"}}
 ```
 
-`command` is the script or command that was called, `args` are its arguments, `cwd` is the caller's
-working directory and `env` is the process environment. `--no-env` omits the `env` key. `tiny`'s own
-options (`--socket`, `-t`, `--no-env`) are consumed, not sent. After the line, `tiny` relays stdin to
-the socket and the response to stdout. A shebang works:
+`command` is the method that was called, `args` are its arguments, `cwd` is the caller's working
+directory and `env` is the process environment. `--no-env` omits the `env` key. `tiny`'s own
+options (`--socket`, `-t`, `--no-env`) are consumed, not sent. After the line, `tiny` relays stdin
+to the socket and the response to stdout. The response begins with a 4-byte status: `tiny` exits
+with it — a positive status passes through, a negative status (`-signal`) becomes
+`128 + signal`, so a SIGSEGV is 139. There is no stderr channel in the protocol; a command's
+diagnostics are its stdout.
 
-```sh
-#!/path/to/tiny --socket=/path/to/socket
-```
-
-The endpoint comes from `--socket` or `TINY_SOCKET` and is not part of the JSON. The full wire contract
-is [TINY-PROTOCOL.md](TINY-PROTOCOL.md); it has no exit-status channel beyond `tiny`'s own 0/1/2 (and
-124 for `-t`).
+The endpoint comes from `--socket` or `TINY_SOCKET` and is not part of the JSON. The full wire
+contract is [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and the descriptor/`sys.help` pattern is
+[REGISTRY.md](REGISTRY.md).
 
 **The timeout is opt-in.** Without `-t` the relay waits as long as the peer does, which is the right
 default when the peer is a daemon that answers when it answers. With `-t <milliseconds>` it is an

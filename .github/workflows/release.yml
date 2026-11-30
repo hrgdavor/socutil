@@ -49,6 +49,9 @@ jobs:
             fi
             cp README.md SHELL.md TINY-PROTOCOL.md "dist/$pkg/"
 
+            # The conformance fixture (`socutil-fixture`) is built by `zig build` for local/CI
+            # use but is deliberately not part of a release archive.
+
             # `tiny` is the Linux-only, no-allocator shell client from SHELL.md.
             if [[ "$target" == *linux* ]]; then
               (cd shell && zig build-exe \

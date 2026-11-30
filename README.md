@@ -4,13 +4,20 @@ A tiny browser UI for **unix-domain sockets**: it lists the sockets in the direc
 to one, and relays it to the page like a terminal. It is a library plus two binaries:
 
 - **`socutil`** — the HTTP server with the page embedded (`@embedFile`), so there is nothing to install
-  and no build step for the UI.
+  and no build step for the UI. The same binary has a `serve` subcommand: a development daemon for the
+  v1 command protocol, with no HTTP.
 - **`socutil-cli`** — a `socat` alternative: connects to a Unix socket and relays stdin/stdout. A
   forking path for shell scripts that need a socket relay without a browser.
 - **`shell/tiny`** — a 160 KB static client: relay stdin to a socket, or send one JSON command
-  preamble and relay stdin/stdout. No threads and no allocator, so it costs about what starting any
-  process costs (0.58 ms here, against 0.13 ms for a bash builtin and 1.05 ms for `socutil-cli`).
-  Build it and use it in any shell; see [SHELL.md](SHELL.md) and [TINY-PROTOCOL.md](TINY-PROTOCOL.md).
+  preamble, relay stdin/stdout and exit with the daemon's status. No threads and no allocator, so it
+  costs about what starting any process costs (0.58 ms here, against 0.13 ms for a bash builtin and
+  1.05 ms for `socutil-cli`). Build it and use it in any shell; see [SHELL.md](SHELL.md) and
+  [TINY-PROTOCOL.md](TINY-PROTOCOL.md).
+
+The command side is the v1 protocol in [TINY-PROTOCOL.md](TINY-PROTOCOL.md): a named-command
+registry, an argv or named-params call, and a 4-byte status header before stdout. The descriptor and
+the optional `sys.help` introspection are in [REGISTRY.md](REGISTRY.md); the Java client lives in
+[`java/`](java/).
 
 See [SHELL.md](SHELL.md) for how to call Unix sockets from the shell, and how to skip the fork where
 the shell allows it.
@@ -58,6 +65,14 @@ matters on a machine whose `PATH` has an older Zig first: a bare `zig build` wou
 while `bun run build` finds the recorded 0.17. A bare `zig build` uses the `zig` on `PATH`; to force a
 specific compiler for either form, set `ZIG` (or pass `--zig` to `check-zig.mjs`).
 
+The Java client is a separate Maven module (`java/`), built with JDK 25:
+
+```sh
+mvn -o -f java/pom.xml test      # offline; JUnit is test-only, there are no runtime dependencies
+```
+
+Its default tests use an in-process fake `AF_UNIX` server, so they need no Zig binary.
+
 ```sh
 socutil                              # scan the platform defaults, listen on 127.0.0.1:8765
 socutil --port 0 /run /tmp           # any free port; names derive from the basenames
@@ -75,11 +90,53 @@ With no directory arguments the defaults are `$XDG_RUNTIME_DIR`, `/tmp`, `/var/r
 POSIX, and `%TEMP%`, `%TMP%` and `.` on Windows. The startup line prints the URL that was actually bound,
 which is what the end-to-end test reads to find its port.
 
+## Command protocol
+
+`socutil serve <socket-path>` is a small development daemon for the v1 command protocol: one
+`AF_UNIX` listener, no HTTP, and a built-in registry of `echo`, `status` and `sys.help`. It is built
+from the same library an embedding daemon uses, so it is also the thing to point a new client at.
+
+```sh
+socutil serve /tmp/socutil-dev.sock
+tiny --socket /tmp/socutil-dev.sock sys.help --info
+tiny --socket /tmp/socutil-dev.sock sys.help --json
+printf 'hello\n' | tiny --socket /tmp/socutil-dev.sock echo
+tiny --socket /tmp/socutil-dev.sock status --code 7   # exits 7
+```
+
+A command is a dot-separated method name (`scan`, `git.status`), never a path. The request carries
+exactly one of `args` (argv, what `tiny` sends) or `params` (named values, what Java sends); the
+response is a 4-byte signed little-endian status followed by raw stdout. `0` is success, a positive
+value is the exit code, and a negative value is `-signal`. There is no stderr channel: diagnostics
+are stdout or the daemon's log. The details are [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and
+[REGISTRY.md](REGISTRY.md).
+
+The Java client is `hr.hrg.socutil` under [`java/`](java/), JDK 25, no runtime dependencies and
+client-only:
+
+```java
+try (SocutilClient client = SocutilClient.connect(Path.of("/tmp/socutil-dev.sock"))) {
+    Schema schema = client.schema();
+    CallResult result = client.call("echo", List.of(), stdin, stdout);
+    int status = result.status();
+}
+```
+
+Every call opens its own connection because v1 is one call per connection. The HTTP UI stays what it
+was: a raw relay over sockets selected by name; no HTTP endpoint invokes commands in this step.
+
+The shared conformance fixture is a separate test-only executable, `socutil-fixture`, built from
+`src/fixture.zig` and installed by `zig build`. Its fixed registry and the shared vectors live in
+[`conformance/command-registry/`](conformance/command-registry/); the fixture is not part of a
+release archive.
+
 ## Binary releases
 
 GitHub Releases carry prebuilt binaries for Linux (x86_64/aarch64, static musl), macOS (x86_64/aarch64) and Windows
 (x86_64): <https://github.com/hrgdavor/socutil/releases>. Each archive contains `socutil`, `socutil-cli`, `README.md`
-and `SHELL.md`; the Linux archives also contain the statically linked `tiny` shell client. The release is published by
+and `SHELL.md`; the Linux archives also contain the statically linked `tiny` shell client. The conformance
+fixture `socutil-fixture` is built by `zig build` for local/CI use but is deliberately not copied into
+these archives. The release is published by
 [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
 
 ## Names, not paths
@@ -200,32 +257,51 @@ to or written.
 - **Bounded.** Up to 1 MiB of unread socket output is buffered per session; beyond that the oldest half is
   dropped so a stalled browser cannot make the server grow without bound. A WebSocket message must fit the
   64 KiB read buffer.
+- **`serve` is a development mode, not a service.** It hosts `echo`, `status` and `sys.help` on one
+  `AF_UNIX` socket and has no HTTP; a real daemon owns its own socket and registry and calls the
+  library. The HTTP UI is unchanged and does not invoke commands in this step.
 
 ## Tests
 
 ```sh
-bun run build      # -> zig-out/bin/socutil[.exe] and socutil-cli[.exe]
+bun run build      # -> zig-out/bin/socutil[.exe], socutil-cli[.exe] and socutil-fixture[.exe]
 bun run test       # the default suite: toolchain check, end-to-end test, CLI test
+zig build test     # unit tests, the v1 end-to-end suite, and the shared conformance vectors
+mvn -o -f java/pom.xml test   # the Java client, including the same conformance call cases
 bun run test:ui    # opt-in: the page in a real browser
 ```
+
+`zig build test` and the Java suite both read
+`conformance/command-registry/vectors-v1.json`; the fixture's `sys.help --json` is checked against
+`fixture-v1.json`. The Zig runner covers both `call` and `wire` cases; the Java runner covers the
+`call` cases (the server-side wire cases are Zig-only by design).
 
 Full detail on what each test covers: [TESTING.md](TESTING.md).
 
 ## Layout
 
-| Path                    | What it is                                                           |
-| ----------------------- | -------------------------------------------------------------------- |
-| `src/lib.zig`           | the library root: `Config`, `run`, re-exports `server` and `sockets` |
-| `src/main.zig`          | the `socutil` binary: argument parsing, defaults, listener           |
-| `src/cli.zig`           | the `socutil-cli` binary: a `socat` alternative, stdin/stdout relay  |
-| `src/server.zig`        | HTTP routing, the SSE tail and WebSocket tunnel, session lifecycle   |
-| `src/sockets.zig`       | socket discovery and the platform rules above                        |
-| `src/ui/`               | the page, script and stylesheet, embedded at build time              |
-| `SHELL.md`              | calling Unix sockets from the shell; fork-skipping per shell         |
-| `shell/sock.zig`        | the bash loadable builtin: connect, half-close, close (see SHELL.md) |
-| `check-zig.mjs`         | toolchain check: says which Zig to use instead of failing vaguely    |
-| `e2e.mjs`               | the end-to-end test, both transports                                 |
-| `cli-test.mjs`          | the CLI against a live fs-meta socket, frame by frame                |
-| `ui-smoke.mjs`          | the page exercised in a real browser, both transports                |
-| `run-tests.mjs`         | the `bun run test` runner: order, timeouts, summary, exit code       |
-| `package.json`          | the house scripts: `test`, `test:ui`, `build`                        |
+| Path                            | What it is                                                                                         |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `src/lib.zig`                   | the library root: `Config`, `run`, `runServe`, re-exports `server`, `sockets`, `registry`, `serve` |
+| `src/main.zig`                  | the `socutil` binary: argument parsing, defaults, HTTP listener, `serve` subcommand                |
+| `src/cli.zig`                   | the `socutil-cli` binary: a `socat` alternative, stdin/stdout relay                                |
+| `src/server.zig`                | HTTP routing, the SSE tail and WebSocket tunnel, session lifecycle                                 |
+| `src/sockets.zig`               | socket discovery and the platform rules above                                                      |
+| `src/registry.zig`              | the command registry: descriptors, both binders, `sys.help`                                        |
+| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status header, dev registry                       |
+| `src/serve_test.zig`            | the v1 end-to-end tests over a real socket                                                         |
+| `src/fixture.zig`               | `socutil-fixture`: the fixed conformance registry and its executable                               |
+| `src/conformance_test.zig`      | the Zig runner for the shared conformance vectors                                                  |
+| `src/ui/`                       | the page, script and stylesheet, embedded at build time                                            |
+| `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                              |
+| `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                         |
+| `TINY-PROTOCOL.md`              | the v1 wire: request, status header, limits, security                                              |
+| `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                        |
+| `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                       |
+| `shell/sock.zig`                | the bash loadable builtin: connect, half-close, close (see SHELL.md)                               |
+| `check-zig.mjs`                 | toolchain check: says which Zig to use instead of failing vaguely                                  |
+| `e2e.mjs`                       | the end-to-end test, both transports                                                               |
+| `cli-test.mjs`                  | the CLI against a live fs-meta socket, frame by frame                                              |
+| `ui-smoke.mjs`                  | the page exercised in a real browser, both transports                                              |
+| `run-tests.mjs`                 | the `bun run test` runner: order, timeouts, summary, exit code                                     |
+| `package.json`                  | the house scripts: `test`, `test:ui`, `build`                                                      |

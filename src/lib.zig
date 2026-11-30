@@ -4,9 +4,10 @@
 //!
 //! This is the "web part" of socutil. A dependent package (for example the fs-meta engine) can
 //! include it to serve a browser UI over a TCP port, relaying any of the unix-domain sockets it
-//! scans — one UI controlling many sockets. The two executables in this package are thin clients
-//! of this library: `socutil` runs the server in the foreground, and `socutil-cli` is a socat
-//! alternative that talks to one socket from the shell.
+//! scans — one UI controlling many sockets. The user-facing executables are thin clients of this
+//! library: `socutil` runs the server in the foreground, and `socutil-cli` is a socat alternative
+//! that talks to one socket from the shell. `socutil-fixture` is the separate conformance daemon
+//! (`fixture.zig`), not a released tool.
 //!
 //! ## Public surface
 //!
@@ -14,12 +15,19 @@
 //! | ---------- | ------------------------------------------------------------------------- |
 //! | `Config`   | the server configuration: host, port, and the directories to scan        |
 //! | `run`      | start the HTTP server and serve until canceled (blocks)                   |
+//! | `runServe` | start the v1 command socket and serve until canceled (the `serve` mode)  |
 //! | `server`   | the HTTP routing, the SSE tail, the WebSocket tunnel, the session lifecycle |
 //! | `sockets`  | the unix-socket discovery: `Dir`, `Entry`, `Scan`, `makeName`, `scan`      |
+//! | `registry` | the command registry: `Command`, `Descriptor`, `Registry`, both binders   |
+//! | `serve`    | the v1 command server: listener, request parser, status header, dev registry |
 //!
 //! `run` owns its own arena, so a caller only needs the I/O handle, a general-purpose allocator,
 //! and a `Config`. The directories in `Config.dirs` are scanned fresh on every request, so a
 //! running server always sees the current set of sockets.
+//!
+//! `runServe` is the library half of `socutil serve`: an embedding daemon can build its own
+//! `registry.Registry` and call `serve.run` directly; the development registry exists so the
+//! `serve` subcommand is usable without a second binary.
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,6 +35,8 @@ const net = Io.net;
 
 pub const server = @import("server.zig");
 pub const sockets = @import("sockets.zig");
+pub const registry = @import("registry.zig");
+pub const serve = @import("serve.zig");
 
 pub const default_port: u16 = 8765;
 
@@ -86,6 +96,15 @@ pub fn run(io: Io, gpa: std.mem.Allocator, config: Config) !void {
     }
 }
 
+/// Start the development command server on `socket_path` and serve until canceled. This is what
+/// `socutil serve` calls; it is the dev/test daemon of Q10 — an `AF_UNIX` listener, no HTTP, and
+/// the minimal built-in registry (`echo`, `status`, `sys.help`).
+pub fn runServe(io: Io, gpa: std.mem.Allocator, socket_path: []const u8) !void {
+    var dev = try serve.devRegistry(gpa);
+    defer dev.deinit();
+    try serve.run(io, gpa, socket_path, &dev);
+}
+
 pub fn printListenUrl(io: Io, host: []const u8, port: u16) !void {
     var buffer: [1024]u8 = undefined;
     var stdout: Io.File.Writer = .init(.stdout(), io, &buffer);
@@ -104,4 +123,8 @@ pub fn printListenUrl(io: Io, host: []const u8, port: u16) !void {
 test {
     _ = @import("server.zig");
     _ = @import("sockets.zig");
+    _ = @import("registry.zig");
+    _ = @import("serve.zig");
+    _ = @import("serve_test.zig");
+    _ = @import("conformance_test.zig");
 }

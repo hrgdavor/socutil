@@ -28,3 +28,18 @@ jobs:
         run: |
           zig build -Doptimize=ReleaseFast
           bun e2e.mjs
+
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # Local runs use `-o` (the sandbox can read the user repository but not write it). A fresh
+      # CI runner has no populated ~/.m2, so the online form is used here.
+      - name: Java client tests
+        run: mvn -B -f java/pom.xml test

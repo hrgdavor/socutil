@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: LicenseRef-GPL-3.0-with-Commons-Clause
+// Copyright (c) 2026 Davor Hrg
+//! Tests for the v1 command server and the end-to-end wire.
+//!
+//! These are deliberately an implementation-local test registry: the point is to exercise the
+//! framework (framing, both binders, statuses, `sys.help`, disconnect) with commands whose behaviour
+//! is obvious from the test. The shared, fixed conformance fixture is separate:
+//! `src/conformance_test.zig` + `conformance/command-registry/`.
+
+const std = @import("std");
+const Io = std.Io;
+const net = Io.net;
+const registry = @import("registry.zig");
+const serve = @import("serve.zig");
+
+// --------------------------------------------------------------------------------------------- test registry
+
+const echo_descriptor = registry.Descriptor{
+    .name = "echo",
+    .summary = "Copy stdin to stdout",
+    .usage = "echo",
+    .streaming = true,
+};
+
+fn echo_handler(context: *registry.Context) anyerror!i32 {
+    var buffer: [4096]u8 = undefined;
+    while (true) {
+        var data = [_][]u8{buffer[0..]};
+        const n = context.stdin.readVec(&data) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        if (n == 0) break;
+        try context.write(buffer[0..n]);
+        try context.flush();
+    }
+    return 0;
+}
+
+const args_descriptor = registry.Descriptor{
+    .name = "args",
+    .summary = "Print the bound values, so both shapes can be compared",
+    .usage = "args [--limit N] [--tag T]... [--verbose] [path]",
+    .params = &.{
+        .{ .name = "path", .kind = .positional, .type = .path, .default = .{ .path = "." } },
+        .{ .name = "limit", .kind = .flag, .type = .uint, .default = .{ .uint = 0 } },
+        .{ .name = "tag", .kind = .flag, .type = .string, .repeatable = true },
+        .{ .name = "verbose", .kind = .flag, .type = .bool },
+    },
+};
+
+fn args_handler(context: *registry.Context) anyerror!i32 {
+    try context.print("path={s}\n", .{context.string("path") orelse ""});
+    try context.print("limit={d}\n", .{context.uint("limit") orelse 0});
+    try context.print("verbose={s}\n", .{if (context.boolean("verbose") orelse false) "true" else "false"});
+    try context.print("tags=", .{});
+    for (context.values("tag"), 0..) |value, i| {
+        if (i != 0) try context.print(",", .{});
+        switch (value) {
+            .string => |text| try context.print("{s}", .{text}),
+            else => {},
+        }
+    }
+    try context.print("\n", .{});
+    return 0;
+}
+
+const status_descriptor = registry.Descriptor{
+    .name = "status",
+    .summary = "Exit with the given status",
+    .usage = "status [--code N]",
+    .params = &.{.{ .name = "code", .kind = .flag, .type = .int, .default = .{ .int = 0 } }},
+};
+
+fn status_handler(context: *registry.Context) anyerror!i32 {
+    return @intCast(context.int("code") orelse 0);
+}
+
+const signal_descriptor = registry.Descriptor{
+    .name = "signal",
+    .summary = "Return a negative status, meaning -signal",
+    .usage = "signal [--sig N]",
+    .params = &.{.{ .name = "sig", .kind = .flag, .type = .uint, .default = .{ .uint = 11 } }},
+};
+
+fn signal_handler(context: *registry.Context) anyerror!i32 {
+    const signal = context.uint("sig") orelse 11;
+    return -@as(i32, @intCast(signal));
+}
+
+const empty_descriptor = registry.Descriptor{
+    .name = "empty",
+    .summary = "Succeed with no output",
+    .usage = "empty",
+};
+
+fn empty_handler(_: *registry.Context) anyerror!i32 {
+    return 0;
+}
+
+var stream_started = std.atomic.Value(bool).init(false);
+var stream_stopped = std.atomic.Value(bool).init(false);
+
+const stream_descriptor = registry.Descriptor{
+    .name = "stream",
+    .summary = "Tick until the client disconnects",
+    .usage = "stream",
+    .streaming = true,
+};
+
+fn stream_handler(context: *registry.Context) anyerror!i32 {
+    stream_started.store(true, .release);
+    stream_stopped.store(false, .release);
+    var payload: [4096]u8 = undefined;
+    @memset(&payload, 'x');
+    var i: usize = 0;
+    // Bounded so a bug cannot leave the test process hanging forever; a connected client would
+    // see several megabytes of ticks and then a clean close.
+    while (i < 10_000) : (i += 1) {
+        context.write(&payload) catch {
+            stream_stopped.store(true, .release);
+            return 0;
+        };
+        context.flush() catch {
+            stream_stopped.store(true, .release);
+            return 0;
+        };
+        context.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    return 0;
+}
+
+fn testRegistry() !registry.Registry {
+    var reg = try registry.Registry.init(std.testing.allocator, "socutil-test", "0.0.0");
+    errdefer reg.deinit();
+    try reg.add(echo_descriptor, echo_handler);
+    try reg.add(args_descriptor, args_handler);
+    try reg.add(status_descriptor, status_handler);
+    try reg.add(signal_descriptor, signal_handler);
+    try reg.add(empty_descriptor, empty_handler);
+    try reg.add(stream_descriptor, stream_handler);
+    return reg;
+}
+
+// --------------------------------------------------------------------------------------------- server harness
+
+const TestServer = struct {
+    tmp: std.testing.TmpDir,
+    path: []u8,
+    listener: serve.Listener,
+    thread: ?std.Thread = null,
+    connections: usize,
+    handled: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    stopping: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    fn start(reg: *const registry.Registry, connections: usize) !*TestServer {
+        const io = std.testing.io;
+        const self = try std.testing.allocator.create(TestServer);
+        errdefer std.testing.allocator.destroy(self);
+
+        self.* = .{
+            .tmp = std.testing.tmpDir(.{}),
+            .path = undefined,
+            .listener = undefined,
+            .connections = connections,
+        };
+        errdefer self.tmp.cleanup();
+
+        const rel = try std.fs.path.join(std.testing.allocator, &.{ ".zig-cache/tmp", &self.tmp.sub_path });
+        defer std.testing.allocator.free(rel);
+        const absolute = try Io.Dir.cwd().realPathFileAlloc(io, rel, std.testing.allocator);
+        defer std.testing.allocator.free(absolute);
+        self.path = try std.fs.path.join(std.testing.allocator, &.{ absolute, "sock" });
+        errdefer std.testing.allocator.free(self.path);
+
+        self.listener = try serve.listen(io, std.testing.allocator, self.path, reg);
+        errdefer self.listener.deinit();
+
+        self.thread = try std.Thread.spawn(.{}, acceptThread, .{self});
+        return self;
+    }
+
+    fn stop(self: *TestServer) void {
+        // A failed assertion may leave the accept thread blocked with connections outstanding.
+        // Wake it with one dummy connection before joining, so a test failure does not hang the
+        // suite; on the success path every expected connection was already served.
+        self.stopping.store(true, .release);
+        if (self.handled.load(.acquire) < self.connections) {
+            if (net.UnixAddress.init(self.path)) |address| {
+                if (address.connect(self.listener.io)) |wake| wake.close(self.listener.io) else |_| {}
+            } else |_| {}
+        }
+        if (self.thread) |thread| thread.join();
+        self.thread = null;
+        self.listener.deinit();
+        std.testing.allocator.free(self.path);
+        self.tmp.cleanup();
+        std.testing.allocator.destroy(self);
+    }
+};
+
+fn acceptThread(server: *TestServer) void {
+    var i: usize = 0;
+    while (i < server.connections) : (i += 1) {
+        if (server.stopping.load(.acquire)) return;
+        const stream = server.listener.accept() catch return;
+        serve.handleConnection(
+            server.listener.io,
+            server.listener.gpa,
+            server.listener.registry,
+            stream,
+        );
+        _ = server.handled.fetchAdd(1, .release);
+        if (server.stopping.load(.acquire)) return;
+    }
+}
+
+const Response = struct {
+    status: i32,
+    /// The whole response, status header included.
+    bytes: []u8,
+
+    fn stdout(self: Response) []const u8 {
+        return if (self.bytes.len >= 4) self.bytes[4..] else &.{};
+    }
+};
+
+fn call(
+    path: []const u8,
+    line: []const u8,
+    stdin: []const u8,
+) !Response {
+    const io = std.testing.io;
+    const address = try net.UnixAddress.init(path);
+    const stream = try address.connect(io);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    try writer.interface.writeAll(line);
+    if (stdin.len != 0) try writer.interface.writeAll(stdin);
+    try writer.interface.flush();
+    try stream.shutdown(io, .send);
+
+    var read_buffer: [8192]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const bytes = try reader.interface.allocRemaining(std.testing.allocator, .unlimited);
+    errdefer std.testing.allocator.free(bytes);
+
+    if (bytes.len == 0) return .{ .status = 0, .bytes = bytes };
+    if (bytes.len < 4) {
+        std.testing.allocator.free(bytes);
+        return error.TruncatedStatusHeader;
+    }
+    return .{
+        .status = std.mem.readInt(i32, bytes[0..4], .little),
+        .bytes = bytes,
+    };
+}
+
+fn freeResponse(response: Response) void {
+    std.testing.allocator.free(response.bytes);
+}
+
+// --------------------------------------------------------------------------------------------- request parsing
+
+test "the request parser requires exactly one call shape" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const args = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":["--limit","10"],"cwd":"/tmp"}
+    );
+    try std.testing.expectEqualStrings("args", args.command);
+    try std.testing.expectEqual(@as(usize, 2), args.args.?.len);
+    try std.testing.expect(args.params == null);
+
+    const params = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","params":{"limit":10},"cwd":"/tmp"}
+    );
+    try std.testing.expectEqual(@as(usize, 1), params.params.?.len);
+    try std.testing.expect(params.args == null);
+
+    try std.testing.expectError(error.InvalidParams, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"params":{},"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.InvalidParams, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","cwd":"/tmp"}
+    ));
+}
+
+test "the request parser rejects malformed envelopes" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expectError(error.InvalidJson, serve.parseRequest(arena, "{\"v\":1"));
+    try std.testing.expectError(error.TrailingData, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp"} extra
+    ));
+    try std.testing.expectError(error.DuplicateKey, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","cwd":"/"}
+    ));
+    try std.testing.expectError(error.UnsupportedVersion, serve.parseRequest(arena,
+        \\{"v":2,"command":"args","args":[],"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.InvalidCommand, serve.parseRequest(arena,
+        \\{"v":1,"command":"a/b","args":[],"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.InvalidCommand, serve.parseRequest(arena,
+        \\{"v":1,"command":"a_b","args":[],"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.InvalidCwd, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"relative"}
+    ));
+    try std.testing.expectError(error.InvalidArgs, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[1],"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.NulInString, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":["a\u0000b"],"cwd":"/tmp"}
+    ));
+    try std.testing.expectError(error.InvalidEnv, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","env":{"A":1}}
+    ));
+    try std.testing.expectError(error.InvalidParams, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","params":{"tag":{"nested":true}},"cwd":"/tmp"}
+    ));
+}
+
+test "unknown keys are ignored, as v1 requires" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const request = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","future":{"a":[1,2,3]}}
+    );
+    try std.testing.expectEqualStrings("args", request.command);
+    try std.testing.expectEqual(@as(usize, 0), request.env.len);
+}
+
+// --------------------------------------------------------------------------------------------- end to end
+
+test "argv and named params produce the same result over the socket" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 2);
+    defer server.stop();
+
+    const expected = "path=.\nlimit=10\nverbose=true\ntags=a,b\n";
+
+    const from_args = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"args\",\"args\":[\"--limit\",\"10\",\"--tag\",\"a\",\"--tag\",\"b\",\"--verbose\",\".\"],\"cwd\":\"/tmp\"}\n",
+        "",
+    );
+    defer freeResponse(from_args);
+    try std.testing.expectEqual(@as(i32, 0), from_args.status);
+    try std.testing.expectEqualStrings(expected, from_args.stdout());
+
+    const from_params = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"args\",\"params\":{\"limit\":10,\"tag\":[\"a\",\"b\"],\"verbose\":true,\"path\":\".\"},\"cwd\":\"/tmp\"}\n",
+        "",
+    );
+    defer freeResponse(from_params);
+    try std.testing.expectEqual(@as(i32, 0), from_params.status);
+    try std.testing.expectEqualStrings(expected, from_params.stdout());
+}
+
+test "the status header carries success, exit codes and -signal" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 3);
+    defer server.stop();
+
+    const empty = try call(server.path, "{\"v\":1,\"command\":\"empty\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(empty);
+    try std.testing.expectEqual(@as(i32, 0), empty.status);
+    try std.testing.expectEqualStrings("", empty.stdout());
+
+    const failed = try call(server.path, "{\"v\":1,\"command\":\"status\",\"args\":[\"--code\",\"7\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(failed);
+    try std.testing.expectEqual(@as(i32, 7), failed.status);
+
+    const killed = try call(server.path, "{\"v\":1,\"command\":\"signal\",\"args\":[\"--sig\",\"11\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(killed);
+    try std.testing.expectEqual(@as(i32, -11), killed.status);
+}
+
+test "stdin bytes after the request line are preserved" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const body = "hello\x00binary\n";
+    const response = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"echo\",\"args\":[],\"cwd\":\"/tmp\"}\n",
+        body,
+    );
+    defer freeResponse(response);
+    try std.testing.expectEqual(@as(i32, 0), response.status);
+    try std.testing.expectEqualStrings(body, response.stdout());
+}
+
+test "sys.help has --names, --info, --json and a default" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 4);
+    defer server.stop();
+
+    const names = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--names\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(names);
+    try std.testing.expectEqualStrings(
+        "args\necho\nempty\nsignal\nstatus\nstream\nsys.help\n",
+        names.stdout(),
+    );
+
+    const info = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--info\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(info);
+    try std.testing.expect(std.mem.startsWith(u8, info.stdout(), "args\tPrint the bound values"));
+    try std.testing.expect(std.mem.endsWith(u8, info.stdout(), "sys.help\tDescribe the commands this daemon serves\n"));
+
+    const default_mode = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(default_mode);
+    try std.testing.expectEqualStrings(info.stdout(), default_mode.stdout());
+
+    const json = try call(server.path, "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--json\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(json);
+    try std.testing.expectEqual(@as(i32, 0), json.status);
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json.stdout(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(i64, 1), parsed.value.object.get("schema").?.integer);
+    try std.testing.expectEqualStrings("socutil-test", parsed.value.object.get("daemon").?.object.get("name").?.string);
+    const commands = parsed.value.object.get("commands").?.array.items;
+    try std.testing.expectEqual(@as(usize, 7), commands.len);
+    try std.testing.expectEqualStrings("sys.help", commands[6].object.get("name").?.string);
+    const sys_help_params = commands[6].object.get("params").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), sys_help_params.len);
+}
+
+test "a malformed or unknown request gets status 2 and a reason" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 5);
+    defer server.stop();
+
+    const both = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"args\",\"args\":[],\"params\":{},\"cwd\":\"/tmp\"}\n",
+        "",
+    );
+    defer freeResponse(both);
+    try std.testing.expectEqual(@as(i32, 2), both.status);
+    try std.testing.expect(std.mem.indexOf(u8, both.stdout(), "exactly one") != null);
+
+    const unknown = try call(server.path, "{\"v\":1,\"command\":\"nope\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(unknown);
+    try std.testing.expectEqual(@as(i32, 2), unknown.status);
+    try std.testing.expect(std.mem.indexOf(u8, unknown.stdout(), "unknown command") != null);
+
+    const bad_name = try call(server.path, "{\"v\":1,\"command\":\"a/b\",\"args\":[],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(bad_name);
+    try std.testing.expectEqual(@as(i32, 2), bad_name.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_name.stdout(), "command name") != null);
+
+    const bad_json = try call(server.path, "{\"v\":1,\n", "");
+    defer freeResponse(bad_json);
+    try std.testing.expectEqual(@as(i32, 2), bad_json.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_json.stdout(), "malformed JSON") != null);
+
+    const bad_flag = try call(server.path, "{\"v\":1,\"command\":\"args\",\"args\":[\"--nope\"],\"cwd\":\"/tmp\"}\n", "");
+    defer freeResponse(bad_flag);
+    try std.testing.expectEqual(@as(i32, 2), bad_flag.status);
+    try std.testing.expect(std.mem.indexOf(u8, bad_flag.stdout(), "unknown flag") != null);
+}
+
+test "sys.help rejects a conflicting mode flag" {
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const response = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"sys.help\",\"args\":[\"--json\",\"--names\"],\"cwd\":\"/tmp\"}\n",
+        "",
+    );
+    defer freeResponse(response);
+    try std.testing.expectEqual(@as(i32, 2), response.status);
+    try std.testing.expect(std.mem.indexOf(u8, response.stdout(), "at most one") != null);
+}
+
+test "a client disconnect stops a streaming handler" {
+    stream_started.store(false, .release);
+    stream_stopped.store(false, .release);
+
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const address = try net.UnixAddress.init(server.path);
+    const stream = try address.connect(io);
+    var write_buffer: [1024]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    try writer.interface.writeAll("{\"v\":1,\"command\":\"stream\",\"args\":[],\"cwd\":\"/tmp\"}\n");
+    try writer.interface.flush();
+
+    var header: [4]u8 = undefined;
+    var read_buffer: [1024]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    try reader.interface.readSliceAll(&header);
+    try std.testing.expectEqual(@as(i32, 0), std.mem.readInt(i32, &header, .little));
+    _ = try reader.interface.take(1);
+
+    // Close without reading the rest: the server's next write/flush fails, which is the
+    // cooperative kill a long-running handler sees through `Context.out`.
+    stream.close(io);
+
+    var waited_ms: usize = 0;
+    while (!stream_stopped.load(.acquire) and waited_ms < 5000) : (waited_ms += 10) {
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expect(stream_started.load(.acquire));
+    try std.testing.expect(stream_stopped.load(.acquire));
+}
+
+test "the listener socket is owner-only on POSIX" {
+    if (!serve.has_posix_modes) return error.SkipZigTest;
+
+    var reg = try testRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 0);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const dir_path = std.fs.path.dirname(server.path).?;
+    const name = std.fs.path.basename(server.path);
+    var dir = try Io.Dir.openDirAbsolute(io, dir_path, .{});
+    defer dir.close(io);
+    const stat = try dir.statFile(io, name, .{});
+    try std.testing.expectEqual(@as(u32, 0o600), stat.permissions.toMode() & 0o777);
+}

@@ -23,6 +23,12 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 
+    // `serve` is the command-registry development mode: one AF_UNIX listener, no HTTP. It is
+    // parsed before the HTTP options because the rest of the command line is its own.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "serve")) {
+        return runServeCommand(io, init.gpa, args[2..]);
+    }
+
     var config: lib.Config = .{};
     parseArgs(args, arena, &config) catch |err| switch (err) {
         error.HelpRequested => {
@@ -39,6 +45,73 @@ pub fn main(init: std.process.Init) !void {
     if (config.dirs.items.len == 0) try addDefaultDirs(arena, init, &config);
 
     try lib.run(io, init.gpa, config);
+}
+
+fn runServeCommand(io: Io, gpa: std.mem.Allocator, args: []const [:0]const u8) !void {
+    var socket_path: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg: []const u8 = args[i];
+        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            printServeUsage();
+            return;
+        } else if (std.mem.eql(u8, arg, "--socket")) {
+            i += 1;
+            if (i >= args.len) {
+                std.debug.print("socutil serve: --socket needs a path\n", .{});
+                std.process.exit(2);
+            }
+            socket_path = args[i];
+        } else if (std.mem.startsWith(u8, arg, "--socket=")) {
+            socket_path = arg["--socket=".len..];
+        } else if (arg.len != 0 and arg[0] == '-') {
+            std.debug.print("socutil serve: unknown option {s}\n\n", .{arg});
+            printServeUsage();
+            std.process.exit(2);
+        } else if (socket_path == null) {
+            socket_path = arg;
+        } else {
+            std.debug.print("socutil serve: unexpected argument {s}\n\n", .{arg});
+            printServeUsage();
+            std.process.exit(2);
+        }
+    }
+
+    const path = socket_path orelse {
+        std.debug.print("socutil serve: no socket path given\n\n", .{});
+        printServeUsage();
+        std.process.exit(2);
+    };
+    if (path.len == 0) {
+        std.debug.print("socutil serve: the socket path is empty\n", .{});
+        std.process.exit(2);
+    }
+
+    lib.runServe(io, gpa, path) catch |err| {
+        std.debug.print("socutil serve: {s}\n", .{@errorName(err)});
+        std.process.exit(1);
+    };
+}
+
+fn printServeUsage() void {
+    std.debug.print(
+        \\usage: socutil serve [--socket] <socket-path>
+        \\
+        \\Serves the v1 command protocol on a unix-domain socket: one LF-terminated
+        \\JSON request line, then raw stdin; a 4-byte status header, then raw stdout.
+        \\This is the dev/test daemon, not the HTTP UI. Its registry is the built-in
+        \\development one: `echo`, `status` and `sys.help`.
+        \\
+        \\options:
+        \\  --socket <path>     the socket path (also accepted as the only positional)
+        \\  -h, --help          show this help
+        \\
+        \\examples:
+        \\  socutil serve /tmp/socutil-dev.sock
+        \\  tiny --socket /tmp/socutil-dev.sock sys.help --json
+        \\  printf 'hi\n' | tiny --socket /tmp/socutil-dev.sock echo
+        \\
+    , .{});
 }
 
 fn parseArgs(args: []const [:0]const u8, arena: std.mem.Allocator, config: *lib.Config) !void {
@@ -150,10 +223,14 @@ fn addDefaultDirs(arena: std.mem.Allocator, init: std.process.Init, config: *lib
 fn printUsage() void {
     std.debug.print(
         \\usage: socutil [options] [directory...]
+        \\       socutil serve [--socket] <socket-path>
         \\
         \\Serves a small browser UI that lists unix-domain sockets found in the
         \\given directories and relays one of them, over a WebSocket byte tunnel
         \\or a Server-Sent Events tail with commands sent by POST.
+        \\
+        \\`socutil serve` is a different mode: a development daemon for the v1
+        \\command protocol on one unix-domain socket, with no HTTP.
         \\
         \\options:
         \\  --listen <host>     address to bind (default 127.0.0.1)

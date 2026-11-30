@@ -7,11 +7,14 @@
 //!   tiny --socket <path> <command> [args...]
 //!   TINY_SOCKET=<path> tiny <command> [args...]
 //!       Send one JSON preamble line with `command`, `args`, the current directory and the environment, then relay
-//!       stdin to the socket and the response to stdout. The protocol is TINY-PROTOCOL.md.
+//!       stdin to the socket and the response to stdout. `command` is a dot-separated method name, never a path.
+//!       The response starts with a 4-byte signed little-endian status; tiny exits with it (128 + signal for a
+//!       negative status) and relays the rest of the bytes. The protocol is TINY-PROTOCOL.md.
 //!
 //!   tiny <socket-path>
 //!   tiny --relay <socket-path>
 //!       The original byte pump: relay stdin to the socket and the socket to stdout, both directions at once.
+//!       Raw, with no status header.
 //!
 //! Built for the case where a daemon does the real work and the client must not be the slow part:
 //!
@@ -53,6 +56,7 @@ const max_args = 4096;
 const max_env = 4096;
 const max_positionals = max_args + 1; // the command plus its arguments
 const max_path = 4096;
+const max_command = 64;
 
 fn failed(result: usize) bool {
     return @as(isize, @bitCast(result)) < 0;
@@ -81,7 +85,9 @@ fn usage() void {
         \\  --no-env             omit the env key (the default sends the process environment)
         \\  -t, --timeout <ms>   give up when no activity for this long (exit 124)
         \\  -h, --help           this text
-        \\  Protocol: TINY-PROTOCOL.md (one JSON line, then raw stdin/stdout).
+        \\  `command` is a method name (`scan`, `git.status`), never a path. In command mode the
+        \\  response starts with a 4-byte status; tiny exits with it (128 + signal for a negative
+        \\  status). Protocol: TINY-PROTOCOL.md.
         \\
     );
 }
@@ -220,6 +226,37 @@ fn validText(s: []const u8, allow_empty: bool) bool {
     return std.unicode.utf8ValidateSlice(s);
 }
 
+/// TINY-PROTOCOL.md §3.2: `^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z][A-Za-z0-9-]*)*$`, at most 64 bytes.
+/// A command is a method name, never a path; rejecting it here fails before a connection is made.
+fn validCommandName(name: []const u8) bool {
+    if (name.len == 0 or name.len > max_command) return false;
+    if (!std.ascii.isAlphabetic(name[0])) return false;
+    var i: usize = 1;
+    while (i < name.len) {
+        const c = name[i];
+        if (c == '.') {
+            if (i + 1 == name.len) return false;
+            if (name[i + 1] == '.') return false;
+            if (!std.ascii.isAlphabetic(name[i + 1])) return false;
+            i += 2;
+            continue;
+        }
+        if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+        i += 1;
+    }
+    return true;
+}
+
+/// tiny's exit code for a v1 status: a positive status is the exit code, a negative status is
+/// `-signal` and becomes `128 + signal` because a POSIX exit code is 0-255 (139 for SIGSEGV).
+fn statusToExit(status: i32) u8 {
+    if (status < 0) {
+        const signal: i64 = -@as(i64, status);
+        return @intCast(128 + @min(signal, 127));
+    }
+    return @intCast(@min(status, 255));
+}
+
 fn escapedLen(s: []const u8) usize {
     var n: usize = 2; // the quotes
     for (s) |byte| {
@@ -297,10 +334,19 @@ fn writePreamble(
 }
 
 /// After the preamble: relay stdin to the socket, the socket to stdout; half-close at stdin EOF.
+///
+/// The response is a 4-byte signed little-endian status, then raw stdout. The status can arrive
+/// while stdin is still open, so this stays one full-duplex loop: bytes are accumulated until the
+/// header is complete, then the rest goes to stdout. An empty response means status 0; a short
+/// header is a protocol error.
 fn jsonMode(fd: i32, timeout_ms: ?i32) u8 {
     var buffer: [chunk]u8 = undefined;
     var stdin_open = true;
     var socket_open = true;
+    var status_buf: [4]u8 = undefined;
+    var status_len: usize = 0;
+    var status: i32 = 0;
+
     while (socket_open) {
         var fds = [2]std.posix.pollfd{
             .{ .fd = STDIN, .events = if (stdin_open) std.posix.POLL.IN else 0, .revents = 0 },
@@ -334,15 +380,31 @@ fn jsonMode(fd: i32, timeout_ms: ?i32) u8 {
                 socket_open = false;
                 break;
             }
-            if (!writeAll(STDOUT, buffer[0..got])) {
-                _ = linux.close(fd);
-                return 1;
+
+            var offset: usize = 0;
+            if (status_len < 4) {
+                const take = @min(4 - status_len, got);
+                @memcpy(status_buf[status_len .. status_len + take], buffer[0..take]);
+                status_len += take;
+                offset = take;
+                if (status_len == 4) status = std.mem.readInt(i32, &status_buf, .little);
+            }
+            if (status_len == 4 and offset < got) {
+                if (!writeAll(STDOUT, buffer[offset..got])) {
+                    _ = linux.close(fd);
+                    return 1;
+                }
             }
         }
     }
 
     _ = linux.close(fd);
-    return 0;
+    if (status_len == 0) return 0;
+    if (status_len < 4) {
+        complain("tiny: the response status header is truncated\n");
+        return 1;
+    }
+    return statusToExit(status);
 }
 
 pub fn main(init: std.process.Init) u8 {
@@ -474,6 +536,10 @@ pub fn main(init: std.process.Init) u8 {
 
     if (!validText(command, false)) {
         complain("tiny: command is not valid UTF-8, or is empty\n");
+        return 2;
+    }
+    if (!validCommandName(command)) {
+        complain("tiny: command is not a valid command name (letters, digits, '-', dot-separated; no paths)\n");
         return 2;
     }
     for (command_args) |arg| {

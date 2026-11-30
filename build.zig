@@ -60,6 +60,19 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(cli);
 
+    // The fixed conformance fixture daemon: a test-only registry (plus sys.help) used by the
+    // shared vectors. It is installed so an external implementation can run it, but release
+    // archives copy only socutil and socutil-cli, not this executable.
+    const fixture = b.addExecutable(.{
+        .name = "socutil-fixture",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/fixture.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(fixture);
+
     // `zig build run -- --dir /run --port 0` passes the arguments through to the built executable.
     const run_step = b.step("run", "Run socutil: zig build run -- [options] [directory...]");
     const run_cmd = b.addRunArtifact(exe);

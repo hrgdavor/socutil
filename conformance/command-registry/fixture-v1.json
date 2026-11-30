@@ -1,0 +1,154 @@
+{
+  "schema": 1,
+  "protocol": 1,
+  "daemon": {
+    "name": "socutil-fixture",
+    "version": "1.0.0"
+  },
+  "commands": [
+    {
+      "name": "args",
+      "summary": "Print the bound argument values",
+      "usage": "args [--limit N] [--tag T]... [--verbose] [path]",
+      "params": [
+        { "name": "path", "kind": "positional", "type": "path", "required": false, "default": "." },
+        { "name": "limit", "kind": "flag", "type": "uint", "required": false, "default": 0 },
+        { "name": "tag", "kind": "flag", "type": "string", "required": false, "repeatable": true },
+        { "name": "verbose", "kind": "flag", "type": "bool", "required": false }
+      ],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "cwd",
+      "summary": "Print the request cwd",
+      "usage": "cwd",
+      "params": [],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "echo",
+      "summary": "Copy stdin to stdout",
+      "usage": "echo",
+      "params": [],
+      "output": "text",
+      "streaming": true,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "empty",
+      "summary": "Succeed with no output",
+      "usage": "empty",
+      "params": [],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "env",
+      "summary": "Print an environment value or unset",
+      "usage": "env --name NAME",
+      "params": [
+        { "name": "name", "kind": "flag", "type": "string", "required": true }
+      ],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "fail",
+      "summary": "Write a failure message and exit 1",
+      "usage": "fail",
+      "params": [],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "signal",
+      "summary": "Return a negative status for a signal",
+      "usage": "signal [--sig N]",
+      "params": [
+        { "name": "sig", "kind": "flag", "type": "uint", "required": false, "default": 11 }
+      ],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "status",
+      "summary": "Exit with the given status code",
+      "usage": "status [--code N]",
+      "params": [
+        { "name": "code", "kind": "flag", "type": "int", "required": false, "default": 0 }
+      ],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "stream",
+      "summary": "Write two lines and succeed",
+      "usage": "stream",
+      "params": [],
+      "output": "text",
+      "streaming": true,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    },
+    {
+      "name": "sys.help",
+      "summary": "Describe the commands this daemon serves",
+      "usage": "sys.help [--json|--names|--info]",
+      "description": "Without a flag: one \"name<TAB>summary\" line per command. --names prints names only,\n--json prints the full descriptor envelope. At most one flag may be given.",
+      "params": [
+        {
+          "name": "json",
+          "kind": "flag",
+          "type": "bool",
+          "required": false,
+          "summary": "the full descriptor envelope as JSON"
+        },
+        {
+          "name": "names",
+          "kind": "flag",
+          "type": "bool",
+          "required": false,
+          "summary": "one command name per line"
+        },
+        {
+          "name": "info",
+          "kind": "flag",
+          "type": "bool",
+          "required": false,
+          "summary": "name<TAB>summary per line (the default)"
+        }
+      ],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
+    }
+  ]
+}
