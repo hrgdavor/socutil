@@ -47,7 +47,7 @@ jobs:
               cp zig-out/bin/socutil "dist/$pkg/socutil"
               cp zig-out/bin/socutil-cli "dist/$pkg/socutil-cli"
             fi
-            cp README.md SHELL.md TINY-PROTOCOL.md "dist/$pkg/"
+            cp README.md SHELL.md TINY-PROTOCOL.md REGISTRY.md "dist/$pkg/"
 
             # The conformance fixture (`socutil-fixture`) is built by `zig build` for local/CI
             # use but is deliberately not part of a release archive.

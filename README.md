@@ -133,10 +133,10 @@ release archive.
 ## Binary releases
 
 GitHub Releases carry prebuilt binaries for Linux (x86_64/aarch64, static musl), macOS (x86_64/aarch64) and Windows
-(x86_64): <https://github.com/hrgdavor/socutil/releases>. Each archive contains `socutil`, `socutil-cli`, `README.md`
-and `SHELL.md`; the Linux archives also contain the statically linked `tiny` shell client. The conformance
-fixture `socutil-fixture` is built by `zig build` for local/CI use but is deliberately not copied into
-these archives. The release is published by
+(x86_64): <https://github.com/hrgdavor/socutil/releases>. Each archive contains `socutil`, `socutil-cli`, `README.md`,
+`SHELL.md`, `TINY-PROTOCOL.md` and `REGISTRY.md`; the Linux archives also contain the statically linked `tiny` shell
+client. The conformance fixture `socutil-fixture` is built by `zig build` for local/CI use but is deliberately not copied
+into these archives. The release is published by
 [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
 
 ## Names, not paths
