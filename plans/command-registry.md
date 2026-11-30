@@ -1,10 +1,11 @@
 # Plan: command registry and client protocol
 
-**Status: Step 1 and the conformance fixture implemented (2026-11-30); Step 2 HTTP patterns are pending.** This
-document proposes that a socutil endpoint is a daemon hosting **named commands (methods)**, each with its own help and
-parameters, rather than a relay that runs an executable path. It is the design contract for a Zig server library, a
-Java client library, and daemons that embed either. Step 1 — the protocol spec, the Zig registry/server, `tiny`, and
-the Java client — is implemented in `src/registry.zig`, `src/serve.zig`, `shell/cli_tiny.zig` and `java/`.
+**Status: Step 1 implemented with the status-line response and conformance fixture (2026-11-30); Step 2 HTTP patterns
+are pending.** This document proposes that a socutil endpoint is a daemon hosting **named commands (methods)**, each
+with its own help and parameters, rather than a relay that runs an executable path. It is the design contract for a Zig
+server library, a Java client library, and daemons that embed either. Step 1 — the protocol spec, the Zig
+registry/server, `tiny`, and the Java client — is implemented in `src/registry.zig`, `src/serve.zig`,
+`shell/cli_tiny.zig` and `java/`.
 
 The current state is in [README.md](../README.md) and [TINY-PROTOCOL.md](../TINY-PROTOCOL.md). The short version: the
 v1 command protocol has a Zig server library and a development daemon (`socutil serve`), a migrated `tiny`, a Java
@@ -77,14 +78,15 @@ Consequences:
 
 - `tiny` stays argv-only. It does not fetch `sys.help --json`, parse JSON params, or grow a `--params` quoting surface.
 - `sys.help` must be good enough to be the CLI's help; `sys.help --json` is for machines.
-- `tiny` migrates to the v1 status-prefix response: one JSON line, then raw stdin; the response is a status header,
-  then raw stdout. It exits with the daemon's status and does not carry a separate stderr (Q16/Q17).
+- `tiny` migrates to the v1 status-line response: one JSON line, then raw stdin; the response is a status line
+  (`<exit> <errtext>` or bare `<errtext>`), then raw stdout. It writes `errtext` to stderr and exits with the daemon's
+  status (Q16/Q17).
 - This constrains parameter types: anything a command takes must be expressible as argv. A nested object or an
   arbitrary binary argument belongs in stdin or in a file path, not in a parameter.
 - Shell completion or man pages, if wanted, are generated from `sys.help --json` by separate tooling; they are not `tiny`
   features.
 
-**Decision (2026-11-30):** both shapes are in v1; `tiny` remains argv-only and parses the v1 status header.
+**Decision (2026-11-30):** both shapes are in v1; `tiny` remains argv-only and parses the v1 status line.
 **Exactly one shape per request** is confirmed: a request with both `args` and `params` is invalid.
 
 ### Q2. Command names — decided: dot-separated, no path
@@ -167,19 +169,22 @@ optional `description` and examples may be added later. `kind` is the argv prese
 named params bind by `name`; a repeatable param uses `repeatable: true`, and a variadic positional uses
 `variadic: true`. The private format is used instead of JSON Schema, and new fields are additive.
 
-### Q5. Errors and exit status — decided: v1 status prefix, no stderr
+### Q5. Errors and exit status — decided: v1 status line
 
-The v1 response carries a signed status header before stdout (Q17). That is the whole status mechanism:
+The v1 response starts with one status line, then raw stdout (Q17):
 
-- `0` success; a positive value is the exit code; a negative value is `-signal`.
-- A protocol rejection (unknown method, invalid params) writes its error text after a non-zero status.
-- There is no stderr channel; diagnostics go to stdout or the daemon log.
-- A completely empty response is treated as `0`.
+- **A.** `<exit> <errtext>` when the first token is a signed decimal int32.
+- **B.** `<errtext>` when it is not; the assumed exit is `1`.
+- `0` is success, a positive value is the exit code, a negative value is `-signal`.
+- `errtext` is the diagnostic text; `tiny` writes it to stderr, never stdout.
+- A protocol rejection uses form B and is therefore exit 1.
+- A completely empty response is exit 1, not success.
+- There is no separate stderr channel; diagnostics travel on the status line or to the daemon log.
 
-No frames, no trailer. A client that reads the header (`tiny` after migration, Java, the web UI) can distinguish
-success from failure; a raw relay cannot.
+No frames and no trailer. A client that parses the line (`tiny`, Java, the web UI) can distinguish success from
+failure; a raw relay cannot.
 
-**Decision:** decided — v1 status prefix, no stderr.
+**Decision:** decided — one status line, exit+errtext or bare errtext; no separate stderr.
 
 ### Q6. Response scope — decided: status only
 
@@ -195,9 +200,9 @@ Long-running methods (`watch`, `subscribe`, a TUI session) need a defined lifeti
 returns or the client closes; while connected the connection is full-duplex, so output can stream while input is
 still open. **There is no explicit cancel:** closing the connection is the only way to stop a command.
 
-**Streaming is not a client concern.** A client reads the 4-byte status and then copies bytes until EOF; it does not
+**Streaming is not a client concern.** A client reads the status line and then copies bytes until EOF; it does not
 care whether the daemon buffered or streamed. The daemon decides per command whether it can supply the real status
-(buffer) or writes `0` first and streams (direct output). No protocol-level streaming flag is required; a descriptor
+(buffer) or writes `0 ` first and streams (direct output). No protocol-level streaming flag is required; a descriptor
 flag may exist for help or the UI.
 
 **Disconnect is decided: kill.** When the client closes the connection, the daemon terminates the child or worker and
@@ -373,63 +378,67 @@ buffering proves it valuable.
 **Decision:** decided — `hr.hrg.socutil`, a `java/` module in this repository, versioned with the Zig release. A
 Unix-socket server, if ever built, is a separate module/artifact (Q10).
 
-### Q16. `tiny` migrates to the status header — decided
+### Q16. `tiny` migrates to the status line — decided
 
-`tiny` keeps its shape — one LF-terminated JSON line, then raw stdin — and gains one small step on the response: it
-reads the status header, exits with that status, and relays the remaining bytes to stdout. `--relay` mode stays a raw
-byte pump with no header.
+`tiny` keeps its shape — one LF-terminated JSON line, then raw stdin — and gains one parsing step on the response: it
+reads the first line, writes its `errtext` to stderr, exits with the status, and relays the remaining bytes to stdout.
+`--relay` mode stays a raw byte pump with no status line.
 
 **Decision (2026-11-30):** update `tiny` with the daemon. There is one user, so there is no compatibility mode and no
 v2: the v1 response changes in place and `tiny` is migrated in the same change. `socutil-cli` remains a raw relay for
-arbitrary sockets and does not interpret the header.
+arbitrary sockets and does not interpret the line.
 
 Consequences:
 
-- A shell script calling `tiny --socket P cmd ...` now gets the daemon's exit status, with no frames and no second
-  channel. A negative status becomes `128 + signal` in `tiny`'s exit code (139 for SIGSEGV); a positive status passes
-  through.
+- A shell script calling `tiny --socket P cmd ...` gets the daemon's exit status, with no frames and no second
+  channel. A negative status becomes `128 + signal` (139 for SIGSEGV); a positive status passes through.
+- `tiny` writes the line's `errtext` to stderr, so stdout stays the command's output.
 - `tiny` still does not parse JSON params or fetch `sys.help --json`; it remains argv-only.
 - `--relay` and the bare `tiny <socket>` form are untouched because they never speak the command protocol.
-- A raw tool such as `socutil-cli` pointed at a protocol socket does show the header bytes; it is not a protocol
+- A raw tool such as `socutil-cli` pointed at a protocol socket shows the status line as bytes; it is not a protocol
   client.
 
-### Q17. v1 status-prefix response — decided: 4-byte int32, no stderr
+### Q17. v1 status-line response — decided: one line, no binary header
 
-Every v1 command response starts with a **4-byte signed little-endian `int32`** status, then the command's stdout:
+Every v1 command response starts with one LF-terminated **status line**, then the command's stdout:
 
 ```text
-<int32 status><raw stdout bytes ...>
+<status line>\n
+<raw stdout bytes ...>
 ```
 
-`0` is success, a positive value is the exit code, and a negative value is `-signal` (for example `-11` for SIGSEGV).
-Everything after the four bytes is exactly the bytes the command wrote to stdout. There is **no stderr channel**, and
-that is accepted: the slot exists for the exit code, not for a second stream. Diagnostics go to stdout or the daemon
-log.
+The line has two accepted forms:
 
-**Decision (2026-11-30):** the status header is part of **v1**, not a new version; `v` stays `1` and `tiny` is migrated
-with the daemon (Q13/Q16). Encoding: **4-byte signed little-endian `int32`**. “Nothing sent” means a completely empty
-response is `0`; a well-behaved daemon still writes the four zero bytes for an empty result, and a response of 1-3
-bytes is a truncated header and an error.
+- **A. `<exit> <errtext>`** — the first token before the first space is a signed decimal int32; `errtext` is
+  everything after that first space (may be empty; internal spaces preserved).
+- **B. `<errtext>`** — the first token is not a signed decimal int32; the whole line is `errtext` and the assumed exit
+  is `1`.
 
-**Streaming is not a client concern.** The client reads four bytes and then copies until EOF. The daemon decides
-whether to buffer for the real status or write `0` first and stream; no protocol-level flag is needed.
+Strict token grammar: optional `-`, then one or more digits. No `+`, whitespace or other characters. A numeric token
+with no space (`0\n`) is valid with empty errtext. An empty response means exit 1; a line without a final LF is parsed
+at EOF.
 
-**Negative mapping — decided: negative = `-signal`.** A process can exit with a code or be killed by a signal. The
-header uses `-signum` for the signal case: `-11` is SIGSEGV, `-9` is SIGKILL. `tiny` converts a negative status to
-`128 + signal` for its own exit (139 for SIGSEGV) because a POSIX exit status is 0-255; Java exposes the exit code and
-the signal separately. Timeouts stay positive (`124`); there is no explicit cancel (Q7). The
-alternatives — sending `128 + signal` as a positive code, or collapsing a signal to `1` — were rejected because they
-lose the distinction.
+`0` is success, a positive value is the exit code, and a negative value is `-signal` (`-11` SIGSEGV, `-9` SIGKILL).
+`tiny` converts a negative status to `128 + signal`; Java exposes the exit code and signal separately. Timeouts stay
+positive (`124`); there is no explicit cancel (Q7).
 
-Why this shape: it gives exit codes to simple and buffered commands without frames or a trailer, it lets a streaming
-or direct-output command start immediately by sending `0`, and it costs a client one 4-byte read before piping the
+There is **no separate stderr channel** and no binary header. `errtext` is where a daemon puts diagnostics; `tiny`
+writes it to stderr, and Java exposes it as `CallResult.errorText()`. Bytes after the line are exactly the command's
+stdout. A streaming command writes `0 \n` first and then streams; a later failure cannot change the line.
+
+**Decision (2026-11-30):** the status line is part of **v1**, not a new version; `v` stays `1` and `tiny` is migrated
+with the daemon (Q13/Q16). A well-behaved daemon always writes the line, even for empty output (`0 \n`); a completely
+empty response is a failure.
+
+Why this shape: it gives exit codes and diagnostic text without a binary header, frames or a trailer; a failure path
+can simply write its error text and let the client assume 1; and it costs a client one line read before piping the
 rest of the bytes.
 
-### Q18. HTTP relay and the status header — decided: per-socket flag
+### Q18. HTTP relay and the status line — decided: per-socket flag
 
-**Decision (2026-11-30):** a socket is configured as `socutil` or `raw`. For `socutil`, the relay reads the 4-byte
-header, strips it, and surfaces the status (SSE `exit` event or WebSocket close reason); a `raw` socket stays
-byte-exact. This is a **Step 2 pattern**; no relay implementation happens in Step 1.
+**Decision (2026-11-30):** a socket is configured as `socutil` or `raw`. For `socutil`, the relay reads the status
+line, strips it, and surfaces the status and errtext (SSE `exit` event or WebSocket close reason); a `raw` socket
+stays byte-exact. This is a **Step 2 pattern**; no relay implementation happens in Step 1.
 
 A per-socket flag was chosen over “treat every socket as protocol” because a raw socket's first bytes must not be
 eaten.
@@ -445,9 +454,9 @@ These are treated as given for the plan; change them here if that is wrong.
    take over an existing daemon's socket.
 4. **A call carries the method's arguments in exactly one of two shapes: `args` (argv) or `params` (named).** `tiny`
    always uses `args`; named params are for structured clients (Q1).
-5. **The v1 response carries a status prefix: a 4-byte signed `int32` exit status, then raw stdout. It deliberately
-   has no stderr channel, and that is accepted (Q17).** Separate stderr and TUI control, if ever needed, are later
-   work.
+5. **The v1 response carries one status line: `<exit> <errtext>` or a bare `<errtext>` assumed to be exit 1, then raw
+   stdout.** There is no separate stderr channel; `errtext` is the diagnostic slot (Q17). A separate stderr stream and
+   TUI control, if ever needed, are later work.
 6. **A Java client library is required.** Its core is client-only: it has no HTTP server (not planned), and a Java
    daemon that hosts commands would be a separate server implementation, not the core library.
 7. **HTTP is Step 2, pattern-only.** Step 1 adds no HTTP support for the command registry; the existing socutil HTTP
@@ -455,7 +464,7 @@ These are treated as given for the plan; change them here if that is wrong.
    relay; implementation is deferred, and the Java core will not have an HTTP server.
 8. **`tiny` is the universal CLI front-end for argv calls.** An app should not need to ship its own CLI executable
    just to be usable from a shell: every command is callable via argv and `sys.help` serves as CLI help. `tiny` is
-   migrated to read the v1 status header and exit with the daemon's status; it carries no separate stderr (Q16/Q17).
+   migrated to parse the v1 status line, write `errtext` to stderr, and exit with the daemon's status (Q16/Q17).
    Named params are a structured-client convenience, not a replacement for argv.
 
 ## 2. Goal and non-goals
@@ -464,9 +473,9 @@ These are treated as given for the plan; change them here if that is wrong.
 
 A daemon exposes a set of named commands over one Unix socket. A client can discover the command set, render help,
 validate parameters, call a command with stdin, and stream a long-running command. The v1 response carries the exit
-status in a small prefix; there is no stderr, by design. `tiny` parses that prefix and exits with the daemon's status.
-The same command can be called by argv (`tiny`) or by named params (Java, browser), both binding against the same
-descriptor. The same semantics work from a shell and from Java in Step 1, and later from the browser through the
+status and diagnostics on one status line; `tiny` parses it, sends `errtext` to stderr, and exits with the daemon's
+status. The same command can be called by argv (`tiny`) or by named params (Java, browser), both binding against the
+same descriptor. The same semantics work from a shell and from Java in Step 1, and later from the browser through the
 Step 2 HTTP relay. The Zig and Java implementations are separately testable against the same vectors.
 
 ### Non-goals (for this plan)
@@ -485,7 +494,8 @@ Step 2 HTTP relay. The Zig and Java implementations are separately testable agai
 - **Command** is a named method with help, parameters, an output kind and flags (streaming, mutating, hidden).
 - **Call** is one request: method name, exactly one of argv (`args`) or named params (`params`), `cwd`, optional
   `env`, then raw stdin. One call per connection in v1.
-- **Response** is a 4-byte signed `int32` status header followed by raw stdout; there is no stderr channel (Q17).
+- **Response** is one status line (`<exit> <errtext>` or bare `<errtext>`), followed by raw stdout; there is no
+  separate stderr channel (Q17).
 - **Introspection** is itself a set of commands (`sys.*`), so there is no special handshake in v1.
 
 `socutil`'s existing HTTP layer keeps its current role: it lists sockets, connects to one, and relays bytes. A
@@ -514,38 +524,39 @@ schema-aware UI is a later phase.
 - `cwd` and `env` are context per Q8.
 - Limits, UTF-8 rules, one-line framing and half-close behaviour stay as [TINY-PROTOCOL.md](../TINY-PROTOCOL.md)
   defines them.
-- Response is a 4-byte signed status header, then the handler's stdout as raw bytes, then close. There is no stderr
-  channel; framework errors are text after a non-zero status. See Q5 and Q17.
-- The status header is part of v1 and changes the response shape in place; `tiny` is migrated with it (Q13/Q16).
-- This is `tiny`'s entire protocol: one LF-terminated JSON line, then raw stdin; the response is a status header, then
-  raw stdout. `tiny` reads the header and exits with it.
+- Response is one `<exit> <errtext>` (or bare `<errtext>`) status line, then the handler's stdout as raw bytes, then
+  close. There is no separate stderr channel; `errtext` is the diagnostic slot. See Q5 and Q17.
+- The status line is part of v1 and changes the response shape in place; `tiny` is migrated with it (Q13/Q16).
+- This is `tiny`'s entire protocol: one LF-terminated JSON line, then raw stdin; the response is a status line, then
+  raw stdout. `tiny` parses the line, writes `errtext` to stderr, and exits with the status.
 
-### 4.2 Status header details
+### 4.2 Status line details
 
-The header is a **4-byte signed little-endian `int32`** written before any stdout. Everything after the four bytes
-is raw stdout.
+The response starts with one LF-terminated status line, then raw stdout.
 
-- `0` is success, a positive value is the exit code, and a negative value is `-signal` (for example `-11` for
-  SIGSEGV; Q17).
-- There is **no stderr channel**; diagnostics belong on stdout or in the daemon's log. That limitation is accepted
-  (Q17).
-- The client does not care whether the daemon buffered or streamed: it reads four bytes, then copies until EOF. The
-  daemon may write `0` first and stream when it cannot know the final status; a buffered command can write the real
-  status before its output.
-- A completely empty response is treated as `0` (the “nothing sent” rule). A well-behaved daemon writes four zero
-  bytes even when stdout is empty; a response of 1-3 bytes is a truncated header.
-- There are no frames. A stderr channel and TUI control (resize) are later work if they are ever needed.
+- **A.** `<exit> <errtext>` when the first token is a signed decimal int32; `errtext` may be empty.
+- **B.** `<errtext>` when it is not; the assumed exit is `1`.
+- Strict token grammar: optional `-`, then digits; no `+`, whitespace or other characters. `0\n` is valid with empty
+  errtext.
+- `0` success, positive exit code, negative `-signal` (for example `-11`; Q17).
+- There is no separate stderr channel; `errtext` belongs on the status line. `tiny` writes it to stderr, and Java
+  exposes it as `CallResult.errorText()`.
+- The client reads the line, then copies until EOF. A streaming command writes `0 \n` first; a buffered command can
+  write its real status before output.
+- A completely empty response is `1`. A line without a final LF is parsed at EOF; no bytes is failure.
+- There are no frames. A separate stderr stream and TUI control (resize) are later work if they are ever needed.
 
 ### 4.3 Response cases
 
-| Case                      | int32 value, then bytes                            |
-| ------------------------- | -------------------------------------------------- |
-| success with output       | `0`, then stdout                                   |
-| command failure           | positive exit code, then stdout/error text         |
-| killed by signal          | negative `-signum`, then output                    |
-| success with no output    | `0` and no bytes (or nothing at all, treated as 0) |
-| streaming / direct output | `0`, then the stream                               |
-| truncated header          | protocol error                                     |
+| Case                      | status line, then bytes                          |
+| ------------------------- | ------------------------------------------------ |
+| success with output       | `0 \n`, then stdout                              |
+| command failure           | `<code> <errtext>\n`, then stdout                |
+| killed by signal          | `-signum \n`, then output                        |
+| success with no output    | `0 \n`, no bytes                                 |
+| streaming / direct output | `0 \n`, then the stream                          |
+| protocol rejection        | `<errtext>\n`, assumed exit 1                    |
+| no response at all        | client failure, exit 1                           |
 
 ## 5. Registry and introspection
 
@@ -579,8 +590,8 @@ is raw stdout.
 ### 7.1 socutil (Zig)
 
 - `src/registry.zig`: `Command`, `Param`, `Descriptor`, `Registry`, dispatch and validation.
-- `src/serve.zig`: `AF_UNIX` listener, preamble reader (preserving stdin bytes), dispatch, v1 writer with the 4-byte
-  status header.
+- `src/serve.zig`: `AF_UNIX` listener, preamble reader (preserving stdin bytes), dispatch, v1 writer with the
+  status line.
 - `src/sys.zig` or equivalent: built-in `sys.*` commands.
 - Library exports so an embedding daemon can register commands and start the server.
 - The existing HTTP server/UI remains unchanged; extending it to the command registry is a **Step 2 pattern**, not
@@ -589,12 +600,13 @@ is raw stdout.
 ### 7.2 Java
 
 - Client: `SocutilClient.connect(Path)`, `schema()`, `help(name)`, `call(name, argv, stdin, stdout)` and a
-  `CallResult` with the v1 exit status, and the signal behind a negative status. There is no stderr stream; a
-  command's diagnostics arrive on stdout. Uses `SocketChannel.open(StandardProtocolFamily.UNIX)`; the fs-meta client
-  is the reference for JDK 25 Unix-socket handling.
+  `CallResult` with the v1 status, error text, and the signal behind a negative status. There is no separate stderr
+  stream; diagnostics arrive in `CallResult.errorText()`. Uses
+  `SocketChannel.open(StandardProtocolFamily.UNIX)`; the fs-meta client is the reference for JDK 25 Unix-socket
+  handling.
 - No HTTP server in the core; it is not planned. A Unix-socket command server, if ever added, is separate from the
   client core and only if Q10 says yes.
-- Tests run against the Zig fixture daemon and against a fake server, mirroring fs-meta's approach.
+- Tests run against a fake server by default; the Zig fixture is available for optional integration.
 
 ### 7.3 HTTP (Step 2 pattern; implementation deferred)
 
@@ -602,7 +614,7 @@ is raw stdout.
   protocol/raw flag per socket (Q18).
 - The UI would fetch `sys.help --json` per socket and render a command palette and a form from the parameter
   descriptors.
-- For a protocol socket the relay would strip the status header and surface the exit status; a raw socket stays
+- For a protocol socket the relay would strip the status line and surface its status and errtext; a raw socket stays
   byte-exact.
 
 ## 8. Steps and phases
@@ -616,7 +628,8 @@ phase ends with its tests green; a later step does not start by breaking an earl
 
 - Fill §0.
 - Rewrite `TINY-PROTOCOL.md` §3.2/§3.3 and its examples around registry semantics.
-- Add the v1 status header (4-byte `int32`, empty = 0, streaming, negative mapping) and the response cases.
+- Add the v1 status line (`<exit> <errtext>` or bare `<errtext>`, empty = 1, streaming, negative mapping) and the
+  response cases.
 - Add `REGISTRY.md` (or a section) with the descriptor schema and the `sys.help` pattern, or fold it into
   TINY-PROTOCOL.md.
 - Update README/SHELL.md examples (`tiny --socket P scan .`, not `tiny --socket P fsmeta scan .`).
@@ -624,30 +637,33 @@ phase ends with its tests green; a later step does not start by breaking an earl
 
 ### Phase 1 — Zig registry and v1 server (Step 1)
 
-- Registry, validation, dispatch, preamble reader, writer with the 4-byte status header.
+- Registry, validation, dispatch, preamble reader, writer with the status line.
 - `sys.help` with `--json`, `--names`, `--info` (the optional pattern in Q3).
 - Both binders: argv (for `tiny`) and named `params` (for structured clients), with the same defaults and errors.
-- Migrate `shell/cli_tiny.zig` command mode: read the status header, exit with it, relay stdout; `--relay` untouched.
+- Migrate `shell/cli_tiny.zig` command mode: parse the status line, write `errtext` to stderr, exit with the status,
+  relay stdout; `--relay` untouched.
 - A fixture daemon for tests and a `socutil serve` dev/test mode built from the library (Q10).
 - Same-uid peer check on the socket; kill the child/worker when the client disconnects (Q9/Q7).
 - Unit tests and an end-to-end test: `sys.help --json/--names/--info`, `tiny` lists and calls commands, exits with the
   daemon status, a named-params call produces the same result, and a disconnect kills the handler.
-- Exit: fixture daemon works on Linux, macOS and Windows; `tiny` gets the status; header-free `--relay` still works.
+- Exit: fixture daemon works on Linux, macOS and Windows; `tiny` gets the status and errtext; raw `--relay` still
+  works.
 
 ### Phase 2 — Java v1 client (Step 1)
 
 - Maven module, Java 25, no runtime dependencies.
 - Connect, schema, help, call with streams, timeouts, clear errors for v1's limits.
 - The call API accepts named params (the natural Java shape) and can expose an argv overload; both serialize to the
-  same request rule. It reads the status header into `CallResult`.
+  same request rule. It parses the status line into `CallResult.status()`, `errorText()` and `signal()`.
 - No HTTP server; the core is client-only. A Unix-socket server, if ever, is a separate module (Q10).
-- Tests against the Zig fixture daemon; graceful skip where the host lacks Unix-socket support.
-- Exit: the Java client lists and calls the same commands as `tiny`, and reads their status.
+- Tests against a fake server by default; the Zig fixture is available for optional integration; graceful skip where
+  the host lacks Unix-socket support.
+- Exit: the Java client lists and calls the same commands as `tiny`, and exposes their status and error text.
 
 ### Step 2 — HTTP patterns (design only, no implementation)
 
-- Relay/status pattern (Q18): per-socket `socutil`/`raw` flag; strip the header and surface the status for protocol
-  sockets, keep raw sockets byte-exact.
+- Relay/status pattern (Q18): per-socket `socutil`/`raw` flag; strip the status line and surface the status/errtext for
+  protocol sockets, keep raw sockets byte-exact.
 - Config pattern (Q12): static roots, socket directories, per-socket URL, protocol flag, and auth exposure.
 - Java: no HTTP server, now or in the core.
 - Deliverable: a separate HTTP patterns document. No HTTP server code and no browser tests until Step 2 is executed.
@@ -660,46 +676,45 @@ phase ends with its tests green; a later step does not start by breaking an earl
 
 ## 9. Testing
 
-- Unit tests: descriptor validation, argv parsing, preamble parsing (including bytes after the LF), status-header
-  codec.
+- Unit tests: descriptor validation, argv parsing, preamble parsing (including bytes after the LF), status-line codec.
 - Introspection: `sys.help --json` parses as the descriptor, `--names` is one name per line, `--info` is
   `name<TAB>summary`, and a daemon without `sys.help` returns unknown method.
 - Protocol vectors: request bytes and expected behaviour, shared by Zig and Java.
 - End-to-end (Step 1): fixture daemon + `tiny` + Java client. HTTP relay/browser tests belong to Step 2.
 - Security: peer uid refusal (POSIX), owner-only socket, oversize preamble, unknown method, invalid params, no
   preamble logging.
-- Fuzz: preamble line and status header.
+- Fuzz: preamble line and status line.
 - CI: unit + e2e in the existing test workflow; Java matrix wherever Unix sockets are available; Windows job for the
   Java client with a documented skip if the host lacks support.
 
 ## 10. Documentation and releases
 
-- `TINY-PROTOCOL.md`: method semantics, `sys.*`, examples, shebang decision, and the v1 status-prefix response (or a
-  separate `STATUS-PREFIX.md` if it outgrows the document).
+- `TINY-PROTOCOL.md`: method semantics, `sys.*`, examples, shebang decision, and the v1 status-line response (or a
+  separate `STATUS-LINE.md` if it outgrows the document).
 - New `REGISTRY.md` if the descriptor and help rules outgrow TINY-PROTOCOL.md.
 - `README.md`: what socutil is now (HTTP front + client library + protocol spec), the daemon/library split, and what
   it still is not.
 - `SHELL.md`: `tiny` examples; the bridge-mode note remains separate.
 - `TESTING.md`: new suites and fixture.
-- Release: a minor version bump for the added library/server (for example 0.2.0). The v1 response shape changes in
-  place; `tiny` is migrated in the same release, so older clients are not compatibility targets.
+- Release: **0.3.0** for the status-line change. The v1 response shape changes in place again; `tiny` is migrated in
+  the same release, so older clients are not compatibility targets.
 
 ## 11. Risks
 
-| Risk                                               | Mitigation                                                        |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| Scope creep into a general RPC framework           | Q1/Q4 cap it: one descriptor, argv and a flat named-params object |
-| v1 response shape changes in place                 | Accepted (Q13); `tiny` migrates in the same change; docs updated  |
-| Zig and Java drift                                 | Shared vectors and a spec that neither implementation defines     |
-| HTTP turns a local tool into remote code execution | Step 2 pattern (Q9); relay-only default, explicit opt-in          |
-| Windows peer credentials gap                       | Document; refuse cross-user claims; front with a proxy            |
-| `env` leaks secrets into logs                      | Never log the preamble; tests assert it                           |
-| Two binders drift from one descriptor              | One descriptor, shared vectors, one handler per command           |
-| Older `tiny` reads the header as output            | Accepted; migrate `tiny` with the daemon (Q16)                    |
-| Empty response looks like success                  | A daemon always writes the header; a short header is a truncation |
-| Streaming commands always report status 0          | Accepted (Q17); a caller needing the real code must not stream    |
-| v1 has no stderr channel                           | Accepted (Q17); diagnostics go to stdout or the daemon log        |
-| HTTP relay displays the header as data             | Step 2 pattern (Q18): per-socket flag; strip or raw               |
+| Risk                                               | Mitigation                                                           |
+| -------------------------------------------------- | -------------------------------------------------------------------- |
+| Scope creep into a general RPC framework           | Q1/Q4 cap it: one descriptor, argv and a flat named-params object    |
+| v1 response shape changes in place                 | Accepted (Q13); `tiny` migrates in the same change; docs updated     |
+| Zig and Java drift                                 | Shared vectors and a spec that neither implementation defines        |
+| HTTP turns a local tool into remote code execution | Step 2 pattern (Q9); relay-only default, explicit opt-in             |
+| Windows peer credentials gap                       | Document; refuse cross-user claims; front with a proxy               |
+| `env` leaks secrets into logs                      | Never log the preamble; tests assert it                              |
+| Two binders drift from one descriptor              | One descriptor, shared vectors, one handler per command              |
+| Older `tiny` and new daemon (or vice versa)        | Accepted; migrate `tiny` with the daemon (Q16); deploy both together |
+| Empty response is failure                          | A daemon always writes the status line; empty = exit 1 (Q17)         |
+| Streaming commands always report status 0          | Accepted (Q17); a caller needing the real code must not stream       |
+| v1 has no separate stderr stream                   | Accepted (Q17); diagnostics travel in the status line's `errtext`    |
+| HTTP relay displays the status line as data        | Step 2 pattern (Q18): per-socket flag; strip or raw                  |
 
 ## 12. References
 
@@ -708,4 +723,4 @@ phase ends with its tests green; a later step does not start by breaking an earl
 - [SHELL.md](../SHELL.md) — `tiny`, `socutil-cli`, the bash builtin and the bridge options.
 - [TESTING.md](../TESTING.md) — the existing suites.
 - [fs-meta FORMAT.socket.md](../../fs-meta/FORMAT.socket.md) — the 8-byte framed protocol and the `{{ exec` dialect;
-  prior art for multiplexed/typed channels, not the chosen status-prefix shape.
+  prior art for multiplexed/typed channels, not the chosen status-line shape.
