@@ -26,7 +26,9 @@ python3 examples/xterm-demo.py /tmp/socutil-xterm-demo.sock
 ```
 
 The daemon binds `/tmp/socutil-xterm-demo.sock`, waits for a binary client, draws the screen, handles
-`RESIZE`, and exits on `q` or Ctrl-C/CANCEL.
+`RESIZE`, and exits on `q` or Ctrl-C/CANCEL. It enters the terminal's alternate screen (`?1049h`) and leaves it on
+exit, so redraws do not grow the scrollback. `socutil-tui` deliberately does not own the screen; a TUI command must
+do this itself.
 
 ## Terminal 2 — HTTP front end
 

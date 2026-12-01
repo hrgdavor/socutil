@@ -72,6 +72,12 @@ def draw(rows, cols, last_key=""):
     return "\r\n".join(lines)
 
 
+# The app owns the screen, not socutil-tui. The alternate screen keeps redraws out of the
+# terminal's scrollback; `2J` alone clears only the visible screen.
+ENTER_SCREEN = b"\x1b[?1049h\x1b[?25l"
+LEAVE_SCREEN = b"\x1b[?1049l\x1b[?25h\x1b[0m"
+
+
 def serve_connection(conn):
     hello = recv_frame(conn)
     if hello is None or hello[0] != HELLO:
@@ -92,6 +98,7 @@ def serve_connection(conn):
         "width_px": 0,
         "height_px": 0,
     })
+    send_frame(conn, STDOUT, ENTER_SCREEN)
     send_frame(conn, STDOUT, draw(rows, cols).encode("utf-8"))
 
     while True:
@@ -101,7 +108,7 @@ def serve_connection(conn):
         kind, payload = frame
         if kind == STDIN:
             if b"q" in payload:
-                send_frame(conn, STDOUT, b"\x1b[?25h")
+                send_frame(conn, STDOUT, LEAVE_SCREEN)
                 send_json(conn, EXIT, {"status": 0, "errtext": ""})
                 return
             last = payload[-1:].decode("latin-1")
@@ -115,7 +122,7 @@ def serve_connection(conn):
                 continue
             send_frame(conn, STDOUT, draw(rows, cols).encode("utf-8"))
         elif kind == CANCEL:
-            send_frame(conn, STDOUT, b"\x1b[?25h")
+            send_frame(conn, STDOUT, LEAVE_SCREEN)
             send_json(conn, EXIT, {"status": 130, "errtext": "canceled"})
             return
         elif kind == EXIT:
