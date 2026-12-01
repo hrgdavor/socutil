@@ -3,10 +3,11 @@
 From the project root, build once, then run the default suite with one command:
 
 ```sh
-bun run build      # -> zig-out/bin/socutil[.exe], socutil-cli[.exe] and socutil-fixture[.exe]
+bun run build      # -> zig-out/bin/socutil[.exe], socutil-cli[.exe], socutil-fixture[.exe]
 bun run test       # the default suite: toolchain check, end-to-end test, CLI test
 zig build test     # Zig unit tests + v1 end-to-end + shared conformance vectors
-mvn -o -f java/pom.xml test   # the Java client and conformance call cases
+mvn -o -f java/pom.xml test       # the Java client and conformance call cases
+mvn -o -f java-tui/pom.xml test   # the standalone JLine TUI module
 ```
 
 `bun run test` runs `run-tests.mjs`, which executes the steps below in order and stops at the first
@@ -19,13 +20,17 @@ build artifact is reported with the command that produces it (`bun run build`) r
 | `check-zig.mjs` | resolves and validates the Zig 0.17 toolchain                       | yes, first            |
 | `e2e.mjs`       | HTTP server end to end: embedded UI, config/static, both transports | yes                   |
 | `cli-test.mjs`  | `socutil-cli` against a live fs-meta socket                         | yes                   |
-| `ui-smoke.mjs`  | the page in a real browser                                          | no, `bun run test:ui` |
+| `ui-smoke.mjs`  | the classic page and `/xterm` demo in a real browser                | no, `bun run test:ui` |
 
 The browser smoke test needs a real Chromium-compatible browser and is slow, so it is opt-in:
 
 ```sh
 bun run test:ui    # bun ui-smoke.mjs
 ```
+
+The UI smoke covers the classic page and the self-contained `/xterm` demo: it checks that the
+vendored xterm.js/JSX6 page loads, sends one configured binary HELLO, renders STDOUT, and sends
+CANCEL. The xterm assets are embedded in the binary, so no network is needed at view time.
  
 The Zig unit tests are separate (`zig build test`): session-id validation, query decoding, JSON escaping,
 static/config parsing, status-line parsing, suffixes, and now the command registry and v1 server.

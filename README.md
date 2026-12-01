@@ -37,12 +37,15 @@ It was written to answer the everyday question *"what is listening on a unix soc
 does it say?"* without `socat`, `nc`, and a second terminal. The socket side is byte-transparent; the page
 shows the bytes as UTF-8 text.
 
-The page is **deliberately vanilla** — one self-contained file, no framework, no bundler, no
+The classic page is **deliberately vanilla** — one self-contained file, no framework, no bundler, no
 `node_modules`, no CDN and no network at view time. That is the minimal-UI half of DEC-027 (a JCodeBuddy
 decision record, referenced by name because this project lives outside that checkout), and it is what
 lets the binary embed the page and a fresh clone run the tool with no JavaScript build step. A page that grows navigation or
-review workflows would be a different kind of page and would move to `jsx6`; this one is a list, a
-terminal and a form.
+review workflows would be a different kind of page; this one is a list, a terminal and a form.
+
+The separate **`/xterm` demo** is the exception: it uses the vendored xterm.js 6.0.0 + fit addon and
+JSX6 1.19.1 assets under `src/ui/vendor/`, still with no CDN or build step. It is a full terminal
+surface for `protocol:"binary"` sockets; the classic page remains the default byte-terminal UI.
 
 ## Build and run
 
@@ -177,6 +180,12 @@ socutil-tui /tmp/socutil-dev.sock <command> [args...]   # or set TUI_SOCKET
 It sends the client HELLO, relays terminal bytes, turns Ctrl-C into CANCEL, forwards SIGWINCH as
 RESIZE, and restores the terminal on every exit path. It owns no screen or redraw logic: the daemon
 command owns the TUI. `socutil-tui --version` prints `socutil-tui 0.5.0`.
+
+The browser equivalent is `/xterm` (linked from the classic page). It uses the vendored xterm.js +
+fit addon and JSX6 assets, lists only `protocol:"binary"` sockets, sends the same binary HELLO, and
+maps terminal input/resize/Ctrl-C to STDIN/RESIZE/CANCEL. It is a full ANSI terminal surface; the
+classic page remains the raw text surface. The third-party files and licenses are listed in
+[`src/ui/vendor/NOTICE.md`](src/ui/vendor/NOTICE.md).
 
 The Java client is `hr.hrg.socutil` under [`java/`](java/), JDK 25, no runtime dependencies and
 client-only:

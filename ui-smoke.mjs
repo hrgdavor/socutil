@@ -436,6 +436,37 @@ try {
   check("the cancel action hides after EXIT", Boolean(await evaluate("document.getElementById('cancel').hidden")));
   check("no text control frames reached the binary fixture", binaryState.badFrame === false);
 
+  // The self-contained xterm.js + JSX6 demo page against the same configured binary socket.
+  await send("Page.navigate", { url: binaryBase + "/xterm" });
+  await waitFor(
+    "document.querySelector('.xterm') && document.querySelector('.demo-toolbar')",
+    "the xterm demo page",
+  );
+  await waitFor(
+    "Array.from(document.querySelectorAll('button')).some((button) => button.textContent === 'Connect' && !button.disabled)",
+    "the xterm connect action",
+  );
+  await evaluate(
+    "Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Connect').click(); true",
+  );
+  await waitFor(
+    "document.querySelector('.demo-status').textContent.includes('connected')",
+    "the xterm binary connection",
+  );
+  await waitFor(
+    "(document.querySelector('.xterm-rows')?.textContent || '').includes('binary online')",
+    "the xterm binary greeting",
+  );
+  check("the xterm page sends a client HELLO", binaryState.helloCount >= 2, String(binaryState.helloCount));
+  check("the xterm HELLO uses the configured command", binaryState.hello?.command === "ui.bin", JSON.stringify(binaryState.hello));
+  await evaluate(
+    "Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Cancel').click(); true",
+  );
+  await waitFor(
+    "document.querySelector('.demo-status').textContent.includes('exit 130')",
+    "the xterm EXIT status",
+  );
+
   check("no page exception was thrown", exceptions.length === 0, exceptions.join(" | "));
 } catch (error) {
   report.push("FAIL " + (error?.stack ?? error));

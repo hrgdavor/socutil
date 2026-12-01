@@ -159,9 +159,9 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
   page can build the HELLO. Scanned sockets have no such metadata and are not binary-connectable from the page.
 - It sends the client `HELLO` (with an initial measured size), `STDIN` from the input, `RESIZE` on window resize, and
   `CANCEL` on the disconnect/cancel action. It renders `STDOUT` as text and exits on `EXIT`.
-- **Limitation:** the existing page is a `<pre>` text surface, not a terminal emulator. It can display plain TUI
-  output and stream bytes, but full-screen ANSI cursor addressing needs xterm.js or an equivalent emulator, which is
-  not part of this step.
+- The classic page is still a `<pre>` text surface. A separate **`/xterm` demo** uses vendored xterm.js 6.0.0 + fit
+  addon and JSX6 1.19.1 for full ANSI cursor rendering, with the same binary WS envelope and configured HELLO. It is
+  linked from the classic page; no CDN or build step is needed.
 
 ## 7. HTTP relay
 
@@ -197,6 +197,7 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 
 ## 11. Open items
 
-- Browser full-screen ANSI rendering (xterm.js) is explicitly deferred; the current page remains a text surface.
+- The `/xterm` demo vendors xterm.js 6.0.0, the fit addon 0.11.0 and JSX6 1.19.1; update those pins and
+  `src/ui/vendor/NOTICE.md` together.
 - Whether the server should coalesce rapid resize events; latest-size-wins is the default.
 - Exact `session` string format is opaque; the daemon may use random hex.

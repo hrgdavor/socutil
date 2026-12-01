@@ -1107,6 +1107,33 @@ fn assetFor(path: []const u8) ?Asset {
     if (std.mem.eql(u8, path, "/style.css")) {
         return .{ .body = @embedFile("ui/style.css"), .content_type = "text/css; charset=utf-8" };
     }
+    if (std.mem.eql(u8, path, "/xterm") or std.mem.eql(u8, path, "/xterm.html")) {
+        return .{ .body = @embedFile("ui/xterm.html"), .content_type = "text/html; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/xterm.js")) {
+        return .{ .body = @embedFile("ui/xterm.js"), .content_type = "application/javascript; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/xterm.css")) {
+        return .{ .body = @embedFile("ui/vendor/xterm.css"), .content_type = "text/css; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/xterm.mjs")) {
+        return .{ .body = @embedFile("ui/vendor/xterm.mjs"), .content_type = "application/javascript; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/addon-fit.mjs")) {
+        return .{ .body = @embedFile("ui/vendor/addon-fit.mjs"), .content_type = "application/javascript; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/jsx6.mjs")) {
+        return .{ .body = @embedFile("ui/vendor/jsx6.mjs"), .content_type = "application/javascript; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/NOTICE.md")) {
+        return .{ .body = @embedFile("ui/vendor/NOTICE.md"), .content_type = "text/plain; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/LICENSE.xterm")) {
+        return .{ .body = @embedFile("ui/vendor/LICENSE.xterm"), .content_type = "text/plain; charset=utf-8" };
+    }
+    if (std.mem.eql(u8, path, "/vendor/LICENSE.jsx6")) {
+        return .{ .body = @embedFile("ui/vendor/LICENSE.jsx6"), .content_type = "text/plain; charset=utf-8" };
+    }
     return null;
 }
 
@@ -1281,4 +1308,14 @@ test "static mount matching is boundary-aware and longest wins" {
     };
     try std.testing.expect(findStaticMount(&only_assets, "/assetsx") == null);
     try std.testing.expect(findStaticMount(&only_assets, "/assets/x") != null);
+}
+
+test "embedded xterm demo assets are served" {
+    try std.testing.expect(assetFor("/xterm") != null);
+    try std.testing.expect(assetFor("/xterm.html") != null);
+    try std.testing.expect(assetFor("/xterm.js") != null);
+    try std.testing.expect(assetFor("/vendor/xterm.mjs") != null);
+    try std.testing.expect(assetFor("/vendor/xterm.css") != null);
+    try std.testing.expect(assetFor("/vendor/addon-fit.mjs") != null);
+    try std.testing.expect(assetFor("/vendor/jsx6.mjs") != null);
 }

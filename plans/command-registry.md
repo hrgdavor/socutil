@@ -91,9 +91,10 @@ The full protocol is in [control-tui.md](control-tui.md), released in 0.5.0. The
 - **Cancel:** cooperative; handler observes cancellation and returns; server sends `EXIT` with status 130, then
   closes. Closing the connection remains the hard stop.
 - **Bridges:** `socutil-tui` (new Zig executable, raw terminal + resize + cancel, no screen logic), a Java JLine TUI
-  module, and the existing browser page carrying the same binary envelope over WebSocket.
-- **HTTP:** add `protocol:"binary"`; the relay passes frames unchanged. The browser page is a text surface, so
-  full-screen ANSI rendering still needs xterm.js and is explicitly deferred.
+  module, the classic browser page, and a `/xterm` browser demo using vendored xterm.js + JSX6 for full ANSI
+  rendering over the same binary WebSocket envelope.
+- **HTTP:** add `protocol:"binary"`; the relay passes frames unchanged. The classic page remains a text surface; the
+  `/xterm` demo is the ANSI terminal surface.
 
 The JSON v1 protocol and `tiny` are unchanged; the binary side is new and may expand its hello fields while v1 is
 stabilizing.
@@ -110,14 +111,12 @@ stabilizing.
 | Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
 | CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
-| Browser ANSI TUI               | Text surface only; no xterm.js                                         | Add xterm.js if full-screen browser TUI is wanted     |
 
 ## 6. Recommended order
 
 1. Pull a backlog item only when it blocks a user.
 2. Java wire-case parity and fuzzing are the best next hardening work.
-3. Browser ANSI rendering is the only known Step 3 limitation; add xterm.js only if full-screen browser TUI is needed.
-4. Keep JSON v1, the binary frame layout and the HTTP relay-only boundary stable.
+3. Keep JSON v1, the binary frame layout, the HTTP relay-only boundary and the vendored xterm/JSX6 pins stable.
 
 ## 7. References
 

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>socutil — xterm demo</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1216;
+    --panel: #151a20;
+    --line: #26303b;
+    --text: #d5dde6;
+    --muted: #8b98a6;
+    --accent: #59b8ff;
+    --ok: #4fd08a;
+    --error: #ff6b6b;
+    --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .demo-top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .demo-top h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .04em; }
+  .demo-top a { color: var(--muted); text-decoration: none; margin-left: auto; }
+  .demo-top a:hover { color: var(--accent); }
+  .demo-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    flex-wrap: wrap;
+  }
+  .demo-toolbar select {
+    min-width: 16rem;
+    max-width: 32rem;
+    padding: 4px 6px;
+    background: #0b0e12;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font: 12px var(--mono);
+  }
+  .demo-toolbar button {
+    padding: 4px 10px;
+    background: #1b222b;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .demo-toolbar button:disabled { opacity: .45; cursor: default; }
+  .demo-toolbar button:hover:not(:disabled) { border-color: var(--accent); }
+  .demo-status { margin-left: auto; color: var(--muted); font: 12px var(--mono); }
+  .demo-status.ok { color: var(--ok); }
+  .demo-status.error { color: var(--error); }
+  .demo-host {
+    flex: 1;
+    min-height: 0;
+    padding: 6px 10px;
+    background: #0b0e12;
+  }
+  .demo-host .xterm { height: 100%; }
+  .demo-note { padding: 10px 16px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  .demo-note code { color: var(--text); }
+  .boot { padding: 16px; color: var(--muted); }
+</style>
+</head>
+<body>
+<noscript>This demo needs JavaScript.</noscript>
+<div id="boot" class="boot">Loading xterm.js and JSX6…</div>
+<script type="module" src="/xterm.js"></script>
+</body>
+</html>
