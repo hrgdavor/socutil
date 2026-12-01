@@ -185,7 +185,10 @@ The browser equivalent is `/xterm` (linked from the classic page). It uses the v
 fit addon and JSX6 assets, lists only `protocol:"binary"` sockets, sends the same binary HELLO, and
 maps terminal input/resize/Ctrl-C to STDIN/RESIZE/CANCEL. It is a full ANSI terminal surface; the
 classic page remains the raw text surface. The third-party files and licenses are listed in
-[`src/ui/vendor/NOTICE.md`](src/ui/vendor/NOTICE.md).
+[`src/ui/vendor/NOTICE.md`](src/ui/vendor/NOTICE.md). A runnable daemon and config are in
+[`examples/xterm-demo.py`](examples/xterm-demo.py) and
+[`examples/xterm-demo.json`](examples/xterm-demo.json); see
+[`examples/README.md`](examples/README.md) for the two-terminal WSL setup.
 
 The Java client is `hr.hrg.socutil` under [`java/`](java/), JDK 25, no runtime dependencies and
 client-only:

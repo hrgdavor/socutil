@@ -1,0 +1,16 @@
+{
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "sockets": [
+    {
+      "name": "xterm-demo",
+      "path": "/tmp/socutil-xterm-demo.sock",
+      "protocol": "binary",
+      "command": "demo",
+      "args": [],
+      "cwd": "/"
+    }
+  ]
+}
