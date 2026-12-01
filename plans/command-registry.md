@@ -1,9 +1,10 @@
 # Plan: command registry — next steps
 
-**Status: Step 1 complete and released as 0.3.0.** The full decision and implementation record — Q1–Q18, the v1
-registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture — is archived in
-[archive/command-registry-step1.md](archive/command-registry-step1.md). This document is the active plan: **Step 2 (HTTP
-patterns)**, **Step 3 (control/TUI)**, and the known backlog.
+**Status: Step 1 and Step 2 complete; released as 0.4.0.** The full Step 1 decision and implementation record — Q1–Q18,
+the v1 registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture — is
+archived in [archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
+implementation are in [http-patterns.md](http-patterns.md). This document is the active plan: **Step 3
+(control/TUI)** and the known backlog.
 
 ## 1. Current state
 
@@ -16,9 +17,10 @@ patterns)**, **Step 3 (control/TUI)**, and the known backlog.
 - `hr.hrg.socutil` (Java 25) is client-only; no HTTP and no server.
 - `socutil-fixture` and the shared vectors live in
   [conformance/command-registry/](../conformance/command-registry/).
-- The existing socutil HTTP UI remains a **raw relay**. No HTTP endpoint invokes commands.
+- The HTTP front end is a **relay**, not a method API: optional JSON config, configured or scanned sockets, static
+  roots, and raw/socutil status-line handling. No `/api/call` endpoint exists.
 
-No protocol decision is open. The remaining work is a new surface (HTTP) and a new channel (TUI/control), plus backlog.
+No protocol decision is open. The remaining planned step is the control/TUI channel; the rest is backlog.
 
 ## 2. Invariants to keep
 
@@ -38,30 +40,39 @@ These are settled; Step 2/3 must not regress them.
 - **Versioning:** v1 in place, no v2; additive optional fields only.
 - **`sys.help`:** optional for a daemon; `--json`, `--names`, `--info`, default `--info`.
 
-## 3. Step 2 — HTTP patterns (design only)
+## 3. Step 2 — HTTP patterns (implemented)
 
-This step defines the pattern; it does not implement an HTTP command endpoint. Java will not have an HTTP server.
+The decisions are recorded in [http-patterns.md](http-patterns.md) and released in 0.4.0. The UI remains the raw
+terminal plus socket list; a configurable static root can replace the embedded page.
 
-### Decisions to make
+### Decided
 
-- **Config schema.** File format (JSON is the natural fit), location, precedence vs CLI, reload, unknown-key policy.
-- **Socket selection.** Static named directories plus per-socket entries; keep the existing names-not-paths rule.
-- **URL shape.** Per-socket mount (`/db/...`) versus the existing query parameter (`?name=db`); whether both coexist.
-- **Static roots.** One or more static HTML roots, precedence, path traversal rules, MIME types, index handling.
-- **Protocol/raw flag.** Per-socket `socutil`/`raw` (Q18). For `socutil`, the relay strips the status line and
-  surfaces status/errtext; `raw` stays byte-exact.
-- **Exposure and auth.** Relays only, read-only method subset, token + Origin, or no HTTP method invocation. The
-  browser-as-RCE risk is the reason this is explicit, not implicit.
-- **Schema caching.** Whether the UI fetches `sys.help --json` per socket and caches it, and for how long.
+- **Config.** JSON file via `socutil --config <path>`; CLI `--listen`/`--port` override, CLI `--dir` adds scanned
+  sockets. Unknown keys are rejected.
+- **Sockets.** Config entries are `{name, path, protocol}`: an absolute socket path and a public name. Requests use only
+  the public name, never the path.
+- **URL shape.** Query parameter only: `/api/ws?name=<public>`, `/api/events?name=<public>`, plus the existing input
+  and close endpoints. No per-socket URL mounts.
+- **Static.** One `/` root plus additional URL-prefix-to-folder mounts. A configured `/` replaces the embedded UI;
+  without one the embedded UI stays. Longest prefix wins; `/api` is reserved.
+- **Socket mode.** `raw` default; `socutil` opt-in. `raw` is byte-exact; `socutil` strips the status line and surfaces
+  status/errtext.
+- **Exposure.** Relay only, loopback listener, no HTTP method invocation. No auth in this step.
+- **UI.** Raw terminal + configured/scanned socket list; no schema-driven forms.
+- **Schema cache.** Not used by the raw UI. “Cache until manual refresh” applies if a schema-aware UI is added later.
 
-### Deliverable
+### Delivered
 
-A separate **HTTP patterns document** (not code) covering the config schema, URL mounts, static roots, relay behavior,
-auth exposure, and the Java “no HTTP server” statement.
+- Config parser and validation, static serving with traversal/symlink protection, `/api/sockets` including configured
+  sockets and `protocol`, raw/socutil relay handling, loopback-only enforcement, CLI/config precedence.
+- Tests for config errors, static roots and traversal, socket listing, raw byte-exactness, socutil status-line
+  stripping, and the no-config regression path.
+- No `/api/call` or any method-invocation endpoint.
 
 ### Non-goals
 
-- No HTTP implementation for the command registry in Step 2 design.
+- No per-socket URL mounts; the selector stays `?name=`.
+- No schema-driven UI or forms.
 - No Java HTTP server, now or in the core.
 - No change to the v1 socket protocol.
 
@@ -78,25 +89,26 @@ auth exposure, and the Java “no HTTP server” statement.
 | ------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------- |
 | Cooperative kill-on-disconnect | Accepted limitation for handlers that neither read nor write           | A watcher/process-cancel design if it becomes painful |
 | Java client timeouts           | Not implemented                                                        | Add per-call timeout when a caller needs it           |
-| Maven publication              | `hr.hrg.socutil:0.3.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
-| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.3.0        |
+| Maven publication              | `hr.hrg.socutil:0.4.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
+| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.4.0        |
 | Java wire-case parity          | Java runs the 16 call vectors; 14 wire cases are Zig-only              | Optional Java-against-Zig-fixture integration         |
 | Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
 | CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
-| HTTP/TUI tests                 | Do not exist                                                           | They belong to Steps 2 and 3                          |
+| TUI tests                      | Do not exist; HTTP tests now cover Step 2                              | They belong to Step 3                                 |
 
 ## 6. Recommended order
 
-1. Decide the Step 2 config/URL/auth questions and write the HTTP patterns document.
-2. Only then implement the HTTP relay, if still wanted.
-3. Step 3 after a real TUI client exists; resize is the only control need.
-4. Pull backlog items only when they block a user.
+1. Step 3 only when a real TUI client needs resize; otherwise keep the raw terminal.
+2. Pull a backlog item only when it blocks a user.
+3. Java wire-case parity and fuzzing are the best next hardening work if no feature is pending.
+4. Keep the v1 socket protocol and the HTTP relay-only boundary unchanged in the meantime.
 
 ## 7. References
 
 - [archive/command-registry-step1.md](archive/command-registry-step1.md) — full Step 1 decision and implementation
   record.
+- [http-patterns.md](http-patterns.md) — Step 2 config, static roots, relay and security.
 - [TINY-PROTOCOL.md](../TINY-PROTOCOL.md) — request, status line, limits, security, versioning.
 - [REGISTRY.md](../REGISTRY.md) — descriptors, binders, `sys.help`.
 - [conformance/command-registry/README.md](../conformance/command-registry/README.md) — fixture, vectors, external

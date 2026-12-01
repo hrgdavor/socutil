@@ -27,8 +27,9 @@ pub const protocol_version: u8 = 1;
 pub const schema_version: u8 = 1;
 /// A command name is at most this many bytes (TINY-PROTOCOL.md §3.2).
 pub const max_command_len = 64;
-/// The socutil library version, kept in sync with `build.zig.zon` by hand.
-pub const socutil_version = "0.3.0";
+/// The socutil library version, kept in sync with `build.zig.zon` and `java/pom.xml` through
+/// `src/version.zig`.
+pub const socutil_version = @import("version.zig").socutil;
 
 pub const OutputKind = enum { text, json, binary };
 pub const ParamKind = enum { positional, flag };

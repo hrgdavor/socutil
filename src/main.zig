@@ -17,11 +17,17 @@ const Io = std.Io;
 
 const lib = @import("lib.zig");
 const sockets = lib.sockets;
+const version = @import("version.zig").socutil;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
+
+    if (args.len > 1 and isVersionArg(args[1])) {
+        printVersion(io);
+        return;
+    }
 
     // `serve` is the command-registry development mode: one AF_UNIX listener, no HTTP. It is
     // parsed before the HTTP options because the rest of the command line is its own.
@@ -30,9 +36,14 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var config: lib.Config = .{};
-    parseArgs(args, arena, &config) catch |err| switch (err) {
+    var overrides: CliOverrides = .{};
+    parseArgs(args, arena, &config, &overrides) catch |err| switch (err) {
         error.HelpRequested => {
             printUsage();
+            return;
+        },
+        error.VersionRequested => {
+            printVersion(io);
             return;
         },
         else => {
@@ -42,9 +53,80 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    if (config.dirs.items.len == 0) try addDefaultDirs(arena, init, &config);
+    if (overrides.config_path) |config_path| {
+        const loaded = lib.http_config.load(io, arena, config_path) catch |err| {
+            std.debug.print(
+                "socutil: invalid config {s}: {s}\n",
+                .{ config_path, configErrorText(err) },
+            );
+            std.process.exit(2);
+        };
+        config.host = loaded.host;
+        config.port = loaded.port;
+        config.static_mounts = loaded.static;
+        config.configured_sockets = loaded.sockets;
+    }
+    if (overrides.host) |host| config.host = host;
+    if (overrides.port) |port| config.port = port;
+
+    if (!lib.http_config.isLoopbackHost(config.host)) {
+        std.debug.print(
+            "socutil: listen host must be loopback (127.0.0.1, ::1 or localhost), got {s}\n",
+            .{config.host},
+        );
+        std.process.exit(2);
+    }
+
+    // With a config file, only explicit --dir/positional directories are scanned. Without one,
+    // the historical platform defaults still apply when no directory was given.
+    if (overrides.config_path == null and config.dirs.items.len == 0) {
+        try addDefaultDirs(arena, init, &config);
+    }
 
     try lib.run(io, init.gpa, config);
+}
+
+const CliOverrides = struct {
+    host: ?[]const u8 = null,
+    port: ?u16 = null,
+    config_path: ?[]const u8 = null,
+};
+
+fn configErrorText(err: anyerror) []const u8 {
+    return switch (err) {
+        error.ConfigTooLarge => "the file is larger than 1 MiB",
+        error.InvalidJson => "the file is not valid JSON",
+        error.UnknownField => "unknown key in the config",
+        error.DuplicateField => "duplicate key in the config",
+        error.MissingField => "a required field is missing",
+        error.InvalidProtocol => "protocol must be \"raw\" or \"socutil\"",
+        error.InvalidPort => "listen.port must be an integer in 0..65535",
+        error.InvalidHost => "listen.host must be loopback (127.0.0.1, ::1 or localhost)",
+        error.InvalidStaticUrl => "static[].url must be an absolute path prefix",
+        error.ReservedStaticUrl => "static[].url must not be /api or under /api",
+        error.DuplicateStaticUrl => "duplicate static[].url",
+        error.DuplicateStaticRoot => "only one static entry may use /",
+        error.InvalidStaticDir => "static[].dir is not an existing directory",
+        error.InvalidSocketName => "sockets[].name must match [A-Za-z0-9._-]+",
+        error.DuplicateSocketName => "duplicate sockets[].name",
+        error.DuplicateSocketPath => "duplicate sockets[].path",
+        error.RelativeSocketPath => "sockets[].path must be absolute",
+        error.FileNotFound => "the file does not exist",
+        error.AccessDenied, error.PermissionDenied => "the file cannot be read",
+        error.OutOfMemory => "out of memory",
+        else => @errorName(err),
+    };
+}
+
+fn isVersionArg(arg: []const u8) bool {
+    return std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version");
+}
+
+fn printVersion(io: Io) void {
+    var buffer: [64]u8 = undefined;
+    var stdout: Io.File.Writer = .init(.stdout(), io, &buffer);
+    stdout.interface.print("socutil {s}\n", .{version}) catch {};
+    stdout.interface.flush() catch {};
 }
 
 fn runServeCommand(io: Io, gpa: std.mem.Allocator, args: []const [:0]const u8) !void {
@@ -52,6 +134,10 @@ fn runServeCommand(io: Io, gpa: std.mem.Allocator, args: []const [:0]const u8) !
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg: []const u8 = args[i];
+        if (isVersionArg(arg)) {
+            printVersion(io);
+            return;
+        }
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printServeUsage();
             return;
@@ -105,6 +191,7 @@ fn printServeUsage() void {
         \\options:
         \\  --socket <path>     the socket path (also accepted as the only positional)
         \\  -h, --help          show this help
+        \\  -V, --version       print the socutil version
         \\
         \\examples:
         \\  socutil serve /tmp/socutil-dev.sock
@@ -114,20 +201,32 @@ fn printServeUsage() void {
     , .{});
 }
 
-fn parseArgs(args: []const [:0]const u8, arena: std.mem.Allocator, config: *lib.Config) !void {
+fn parseArgs(
+    args: []const [:0]const u8,
+    arena: std.mem.Allocator,
+    config: *lib.Config,
+    overrides: *CliOverrides,
+) !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg: []const u8 = args[i];
+        if (isVersionArg(arg)) return error.VersionRequested;
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             return error.HelpRequested;
+        } else if (std.mem.eql(u8, arg, "--config")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            overrides.config_path = args[i];
+        } else if (std.mem.startsWith(u8, arg, "--config=")) {
+            overrides.config_path = arg["--config=".len..];
         } else if (std.mem.eql(u8, arg, "--listen") or std.mem.eql(u8, arg, "--host")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
-            config.host = args[i];
+            overrides.host = args[i];
         } else if (std.mem.eql(u8, arg, "--port")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
-            config.port = std.fmt.parseInt(u16, args[i], 10) catch return error.InvalidPort;
+            overrides.port = std.fmt.parseInt(u16, args[i], 10) catch return error.InvalidPort;
         } else if (std.mem.eql(u8, arg, "--dir")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -233,17 +332,20 @@ fn printUsage() void {
         \\command protocol on one unix-domain socket, with no HTTP.
         \\
         \\options:
-        \\  --listen <host>     address to bind (default 127.0.0.1)
+        \\  --config <path>     JSON config: listener, static roots, sockets
+        \\  --listen <host>     loopback address to bind (default 127.0.0.1)
         \\  --port <port>       TCP port to bind (default 8765, 0 = any free port)
         \\  --dir [name=]<path> directory to scan; may be repeated; the name
         \\                      defaults to the directory's basename
         \\  -h, --help          show this help
+        \\  -V, --version       print the socutil version
         \\
-        \\A socket is selected by name, never by path: the name is
-        \\"<directory-name>.<file-name>" and the server resolves it against a fresh
-        \\scan, so a request can only choose from the listed sockets.
+        \\The listener is loopback-only: 127.0.0.1, ::1 or localhost.
+        \\A socket is selected by name, never by path: configured sockets use their
+        \\public name; scanned sockets use "<directory-name>.<file-name>".
         \\
-        \\With no directory arguments, platform defaults are used:
+        \\Without --config, platform default scan directories are used when no
+        \\directory argument is given:
         \\  POSIX:   $XDG_RUNTIME_DIR, /tmp, /var/run, /run, .
         \\  Windows: %TEMP%, %TMP%, .
         \\

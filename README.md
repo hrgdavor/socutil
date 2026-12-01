@@ -77,18 +77,59 @@ Its default tests use an in-process fake `AF_UNIX` server, so they need no Zig b
 socutil                              # scan the platform defaults, listen on 127.0.0.1:8765
 socutil --port 0 /run /tmp           # any free port; names derive from the basenames
 socutil --dir db=/var/run --port 9000 # the sockets are named db.<file-name>
+socutil --config ./socutil.json      # configured sockets and static roots
+socutil --version                    # socutil 0.4.0
 ```
+
+The other core Zig binaries report their own versions: `socutil-cli --version`, `socutil-fixture --version` and
+`tiny --version` (Linux).
 
 | Option                | Meaning                                                                                 |
 | --------------------- | --------------------------------------------------------------------------------------- |
-| `--listen <host>`     | address to bind; also spelled `--host` (default `127.0.0.1`)                            |
+| `--config <path>`     | JSON config: listener, static roots and configured sockets                              |
+| `--listen <host>`     | loopback address to bind; also spelled `--host` (default `127.0.0.1`)                   |
 | `--port <port>`       | TCP port to bind; `0` picks a free one (default `8765`)                                 |
 | `--dir [name=]<path>` | a directory to scan; repeatable, and bare arguments work; default name is the basename  |
 | `-h`, `--help`        | usage                                                                                   |
+| `-V`, `--version`     | print `socutil <version>`                                                               |
 
-With no directory arguments the defaults are `$XDG_RUNTIME_DIR`, `/tmp`, `/var/run`, `/run` and `.` on
-POSIX, and `%TEMP%`, `%TMP%` and `.` on Windows. The startup line prints the URL that was actually bound,
-which is what the end-to-end test reads to find its port.
+The listener is **loopback-only**: `127.0.0.1`, `::1` or `localhost`. Any other `--listen`/`listen.host`
+value is an error (exit 2), not a warning.
+
+With no directory arguments and no `--config`, the defaults are `$XDG_RUNTIME_DIR`, `/tmp`, `/var/run`,
+`/run` and `.` on POSIX, and `%TEMP%`, `%TMP%` and `.` on Windows. The startup line prints the URL that was
+actually bound, which is what the end-to-end test reads to find its port.
+
+### Configuration file
+
+`--config` adds configured sockets and static websites while keeping the same relay API:
+
+```json
+{
+  "listen": { "host": "127.0.0.1", "port": 8765 },
+  "static": [
+    { "url": "/", "dir": "./ui" },
+    { "url": "/assets", "dir": "./assets" }
+  ],
+  "sockets": [
+    { "name": "db", "path": "/var/run/postgresql/.s.PGSQL.5432", "protocol": "raw" },
+    { "name": "fsmeta", "path": "/run/fsmeta.sock", "protocol": "socutil" }
+  ]
+}
+```
+
+- `listen` is optional (default `127.0.0.1:8765`); CLI `--listen`/`--port` override it.
+- `static[].dir` is relative to the config file, or absolute. A `/` root replaces the embedded page;
+  without one, the embedded page stays at `/`. Prefixes may overlap and the longest wins; `/api` is
+  reserved, a missing file under a configured root is `404` (never the embedded page), and `/` or a
+  directory URL ending `/` serves `index.html`.
+- `sockets[].path` must be absolute and is never accepted from an HTTP request. The public `name`
+  (`[A-Za-z0-9._-]+`) is unique; requests use only that name. `protocol` is `raw` (default, byte-exact)
+  or `socutil` (the first status line is parsed and hidden, then stdout is relayed).
+- CLI `--dir` adds scanned sockets alongside configured ones. `/api/sockets` lists configured sockets
+  first, then scanned ones, each with its `protocol`.
+- Unknown or duplicate keys at any level are rejected, as are relative socket paths, duplicate names or
+  paths, bad static URLs and missing static directories. Config errors print a reason and exit 2.
 
 ## Command protocol
 
@@ -148,10 +189,12 @@ name; it cannot express a path at all.
   (`/var/run` → `run`). The name is restricted to letters, digits, `-` and `_`, and made unique
   (`run`, `run-2`) so it can never contain a separator or a dot.
 - A socket's name is `<directory-name>.<file-name>`, e.g. `run.postgres.sock`. That is what
-  `/api/sockets` lists and what `/api/events` and `/api/ws` accept.
-- The server resolves a name against a **fresh scan of the configured directories**. An unknown name — and
-  a path sent where a name belongs is just an unknown name — is `404`. Nothing from a request is ever
-  joined into a path, so a request can only reach a socket those directories contain.
+  `/api/sockets` lists and what `/api/events` and `/api/ws` accept. A socket from `--config` uses its
+  configured public `name` instead and is listed before the scanned sockets.
+- The server resolves a configured name against the config first, then a scanned name against a **fresh
+  scan of the configured directories**. An unknown name — and a path sent where a name belongs is just an
+  unknown name — is `404`. Nothing from a request is ever joined into a path, so a request can only reach
+  a socket those directories or the config contain.
 - The listing still shows `dir`, `path` and `file` for display and for copy/paste into a shell. They are
   output only.
 
@@ -179,26 +222,28 @@ Every plain response uses `connection: close`; a WebSocket request upgrades inst
 
 | Request                          | Response                                                                     |
 | -------------------------------- | ---------------------------------------------------------------------------- |
-| `GET /`                          | the embedded page (`/index.html` is the same)                                |
-| `GET /app.js`, `GET /style.css`  | the embedded assets                                                          |
-| `GET /api/sockets`               | `{"dirs":[{"name","path"}],"sockets":[{"name","file","dirName","dir","path"}]}` — a fresh scan, sorted by path |
+| `GET /`                          | the embedded page, or the configured `/` static root's `index.html`          |
+| `GET /app.js`, `GET /style.css`  | the embedded assets (when no `/` static root is configured)                  |
+| `GET /api/sockets`               | `{"dirs":[{"name","path"}],"sockets":[{"name","file","dirName","dir","path","protocol"}]}` — configured first, then a fresh scan |
 | `GET /api/events?id=&name=`      | an SSE stream for one listed socket: `ready`, then `out` events, then `exit` |
 | `GET /api/ws?id=&name=`          | a WebSocket byte tunnel (see below); a plain request is `426`                |
 | `POST /api/input?id=`            | writes the request body to the socket; `{"ok":true,"written":<bytes>}`       |
 | `POST /api/close?id=`            | shuts the socket down and ends the session                                   |
-| `GET /favicon.ico`               | `204`                                                                        |
+| `GET /favicon.ico`               | `204` when no static root handles it                                         |
 
-`name` must be `<directory-name>.<file-name>` for a socket the fresh scan finds: the request never carries a
-path, and a name the server cannot resolve is `404`. Session ids are 1–64 alphanumeric, `-` or `_`
-characters, and identify the live connection on later `POST`s for either transport.
+`name` is a configured public name, or `<directory-name>.<file-name>` for a socket the fresh scan finds:
+the request never carries a path, and a name the server cannot resolve is `404`. Session ids are 1–64
+alphanumeric, `-` or `_` characters, and identify the live connection on later `POST`s for either
+transport.
 
 With `--dir db=/var/run`, the socket `/var/run/postgres.sock` is listed as:
 
 ```json
-{"name":"db.postgres.sock","file":"postgres.sock","dirName":"db","dir":"/var/run","path":"/var/run/postgres.sock"}
+{"name":"db.postgres.sock","file":"postgres.sock","dirName":"db","dir":"/var/run","path":"/var/run/postgres.sock","protocol":"raw"}
 ```
 
-and every request refers to it as `name=db.postgres.sock`.
+and every request refers to it as `name=db.postgres.sock`. A configured socket appears first in the
+listing with the same fields derived from its path and its configured `protocol`.
 
 The page uses the tunnel by default; add `?transport=sse` to the page URL to use the tail transport.
 
@@ -212,7 +257,7 @@ event: out
 data: {"b":"<base64 of the socket bytes>"}
 
 event: exit
-data: {"reason":"eof"}
+data: {"reason":"eof","status":0,"errtext":""}
 ```
 
 `out` data is base64 so arbitrary bytes survive the text protocol; the page decodes it with one streaming
@@ -220,6 +265,11 @@ data: {"reason":"eof"}
 `: keepalive` comment is sent after about 15 seconds of silence. The reason on `exit` is one of `eof`,
 `reset`, `closed`, `timeout`, `canceled`, `io error`, or `buffer overflow`. A failed keepalive write is how
 a vanished browser is noticed, which then shuts the socket down.
+
+For a `socutil` socket the first status line is consumed by the server and never appears in `out`:
+`status` and `errtext` are added to the `exit` event, and the WebSocket close reason becomes
+`exit <status>: <errtext>` (or `exit <status>` when errtext is empty). `raw` sockets have no status
+fields and their bytes are relayed exactly.
 
 ### The WebSocket tunnel (`/api/ws`)
 
@@ -231,7 +281,9 @@ version is `400`, and a plain request is `426`). After the `101`:
   added and nothing is interpreted;
 - a ping is answered with a pong, and the server pings after about 15 seconds of silence;
 - a socket EOF closes with code `1000` and the reason, a frame over the read buffer is refused with
-  `1009` (`message too big`), and a close frame from the browser shuts the socket down.
+  `1009` (`message too big`), and a close frame from the browser shuts the socket down;
+- for a `socutil` socket the first status line is consumed before any binary frame and the close reason
+  carries `exit <status>: <errtext>`.
 
 The transport does **not** reassemble WebSocket fragments and does not grow a buffer to fit a message: one
 frame must fit the 64 KiB read buffer, and a protocol that needs to move more uses its own continuation.
@@ -280,28 +332,30 @@ Full detail on what each test covers: [TESTING.md](TESTING.md).
 
 ## Layout
 
-| Path                            | What it is                                                                                         |
-| ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `src/lib.zig`                   | the library root: `Config`, `run`, `runServe`, re-exports `server`, `sockets`, `registry`, `serve` |
-| `src/main.zig`                  | the `socutil` binary: argument parsing, defaults, HTTP listener, `serve` subcommand                |
-| `src/cli.zig`                   | the `socutil-cli` binary: a `socat` alternative, stdin/stdout relay                                |
-| `src/server.zig`                | HTTP routing, the SSE tail and WebSocket tunnel, session lifecycle                                 |
-| `src/sockets.zig`               | socket discovery and the platform rules above                                                      |
-| `src/registry.zig`              | the command registry: descriptors, both binders, `sys.help`                                        |
-| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status line, dev registry                         |
-| `src/serve_test.zig`            | the v1 end-to-end tests over a real socket                                                         |
-| `src/fixture.zig`               | `socutil-fixture`: the fixed conformance registry and its executable                               |
-| `src/conformance_test.zig`      | the Zig runner for the shared conformance vectors                                                  |
-| `src/ui/`                       | the page, script and stylesheet, embedded at build time                                            |
-| `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                              |
-| `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                         |
-| `TINY-PROTOCOL.md`              | the v1 wire: request, status line, limits, security                                                |
-| `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                        |
-| `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                       |
-| `shell/sock.zig`                | the bash loadable builtin: connect, half-close, close (see SHELL.md)                               |
-| `check-zig.mjs`                 | toolchain check: says which Zig to use instead of failing vaguely                                  |
-| `e2e.mjs`                       | the end-to-end test, both transports                                                               |
-| `cli-test.mjs`                  | the CLI against a live fs-meta socket, frame by frame                                              |
-| `ui-smoke.mjs`                  | the page exercised in a real browser, both transports                                              |
-| `run-tests.mjs`                 | the `bun run test` runner: order, timeouts, summary, exit code                                     |
-| `package.json`                  | the house scripts: `test`, `test:ui`, `build`                                                      |
+| Path                            | What it is                                                                                          |
+| ------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `src/lib.zig`                   | the library root: `Config`, `run`, `runServe`, re-exports `server`, `sockets`, `registry`, `serve`  |
+| `src/main.zig`                  | the `socutil` binary: argument parsing, config loading, defaults, HTTP listener, `serve` subcommand |
+| `src/cli.zig`                   | the `socutil-cli` binary: a `socat` alternative, stdin/stdout relay                                 |
+| `src/http_config.zig`           | strict `--config` JSON parsing and validation: loopback, static roots, configured sockets           |
+| `src/static.zig`                | safe static-file resolution, MIME types, traversal and symlink-escape refusal                       |
+| `src/server.zig`                | HTTP routing, static mounts, the SSE tail and WebSocket tunnel, session lifecycle                   |
+| `src/sockets.zig`               | socket discovery and the platform rules above                                                       |
+| `src/registry.zig`              | the command registry: descriptors, both binders, `sys.help`                                         |
+| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status line, dev registry                          |
+| `src/serve_test.zig`            | the v1 end-to-end tests over a real socket                                                          |
+| `src/fixture.zig`               | `socutil-fixture`: the fixed conformance registry and its executable                                |
+| `src/conformance_test.zig`      | the Zig runner for the shared conformance vectors                                                   |
+| `src/ui/`                       | the page, script and stylesheet, embedded at build time                                             |
+| `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                               |
+| `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                          |
+| `TINY-PROTOCOL.md`              | the v1 wire: request, status line, limits, security                                                 |
+| `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                         |
+| `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                        |
+| `shell/sock.zig`                | the bash loadable builtin: connect, half-close, close (see SHELL.md)                                |
+| `check-zig.mjs`                 | toolchain check: says which Zig to use instead of failing vaguely                                   |
+| `e2e.mjs`                       | end-to-end: embedded UI, config/static, configured+scanned sockets, both transports                 |
+| `cli-test.mjs`                  | the CLI against a live fs-meta socket, frame by frame                                               |
+| `ui-smoke.mjs`                  | the page exercised in a real browser, both transports                                               |
+| `run-tests.mjs`                 | the `bun run test` runner: order, timeouts, summary, exit code                                      |
+| `package.json`                  | the house scripts: `test`, `test:ui`, `build`                                                       |

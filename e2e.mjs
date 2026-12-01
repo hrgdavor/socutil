@@ -87,13 +87,13 @@ let base;
   }
 }
 
-async function get(pathname) {
-  return fetch(base + pathname);
+async function get(pathname, baseUrl = base) {
+  return fetch(baseUrl + pathname);
 }
 
 // A raw HTTP/1.1 request, resolved with the whole response once the server closes it.
-function rawRequest(requestText, host = "127.0.0.1") {
-  const { port } = new URL(base);
+function rawRequest(requestText, host = "127.0.0.1", baseUrl = base) {
+  const { port } = new URL(baseUrl);
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host, port: Number(port) });
     let buffer = "";
@@ -116,9 +116,11 @@ function rawRequest(requestText, host = "127.0.0.1") {
   });
 }
 
-function rawGet(requestPath) {
+function rawGet(requestPath, baseUrl = base) {
   return rawRequest(
     `GET ${requestPath} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`,
+    "127.0.0.1",
+    baseUrl,
   );
 }
 
@@ -134,15 +136,15 @@ function upgradeRequest(id, socketName, version = "13") {
   );
 }
 
-async function socketName(file) {
-  const listing = await (await get("/api/sockets")).json();
+async function socketName(file, baseUrl = base) {
+  const listing = await (await get("/api/sockets", baseUrl)).json();
   const entry = listing.sockets.find((socket) => socket.file === file);
   if (!entry) throw new Error(`socket ${file} is not listed`);
   return entry.name;
 }
 
-function tunnelUrl(id, socketName) {
-  const url = new URL(base);
+function tunnelUrl(id, socketName, baseUrl = base) {
+  const url = new URL(baseUrl);
   url.protocol = "ws:";
   url.pathname = "/api/ws";
   url.search = new URLSearchParams({ id, name: socketName }).toString();
@@ -152,8 +154,8 @@ function tunnelUrl(id, socketName) {
 // The WebSocket tunnel: decodes binary frames into one text buffer, and lets
 // the caller wait for a match or for the close event.
 class Tunnel {
-  constructor(id, socketName) {
-    this.ws = new WebSocket(tunnelUrl(id, socketName));
+  constructor(id, socketName, baseUrl = base) {
+    this.ws = new WebSocket(tunnelUrl(id, socketName, baseUrl));
     this.ws.binaryType = "arraybuffer";
     this.received = "";
     this.closed = null;
@@ -208,8 +210,8 @@ class Tunnel {
 
 // The SSE session: reads events from one raw request, and lets the caller await them in order.
 class SseSession {
-  constructor() {
-    const { port } = new URL(base);
+  constructor(baseUrl = base) {
+    const { port } = new URL(baseUrl);
     this.socket = net.createConnection({ host: "127.0.0.1", port: Number(port) });
     this.buffer = "";
     this.events = [];
@@ -573,6 +575,253 @@ try {
     assert.match(raw, /"file":"demo\.sock"/);
     assert.match(raw, /"name":"sockdir\.demo\.sock"/);
     console.log("ok raw HTTP response");
+  }
+
+  // A second server with a config: static roots, configured sockets and CLI --dir addition.
+  {
+    const configScratch = path.join(here, ".tmp", "socutil-e2e-config");
+    fs.rmSync(configScratch, { recursive: true, force: true });
+    fs.mkdirSync(path.join(configScratch, "ui", "assets"), { recursive: true });
+    fs.mkdirSync(path.join(configScratch, "other-assets"), { recursive: true });
+    fs.mkdirSync(path.join(configScratch, "scan"), { recursive: true });
+    fs.writeFileSync(path.join(configScratch, "ui", "index.html"), "custom root\n");
+    fs.writeFileSync(path.join(configScratch, "ui", "assets", "app.js"), "from root\n");
+    fs.writeFileSync(path.join(configScratch, "other-assets", "index.html"), "assets index\n");
+    fs.writeFileSync(path.join(configScratch, "other-assets", "app.js"), "from prefix\n");
+    fs.writeFileSync(path.join(configScratch, "outside.txt"), "outside secret\n");
+
+    const escapeLink = path.join(configScratch, "ui", "escape.txt");
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(path.join(configScratch, "outside.txt"), escapeLink, "file");
+      symlinkCreated = true;
+    } catch {
+      // Windows may require Developer Mode; the traversal checks still run.
+    }
+
+    const rawSock = path.join(configScratch, "raw.sock");
+    const socutilSock = path.join(configScratch, "socutil.sock");
+    const scanSock = path.join(configScratch, "scan", "extra.sock");
+    const rawFixture = net.createServer((socket) => {
+      socket.on("data", (data) => socket.write(data));
+    });
+    const socutilFixture = net.createServer((socket) => {
+      socket.end("1 command failed: Nope\nfailed\n");
+    });
+    const scanFixture = net.createServer((socket) => {
+      socket.on("data", (data) => socket.write(data));
+    });
+    await new Promise((resolve, reject) => {
+      rawFixture.once("error", reject);
+      rawFixture.listen(rawSock, resolve);
+    });
+    await new Promise((resolve, reject) => {
+      socutilFixture.once("error", reject);
+      socutilFixture.listen(socutilSock, resolve);
+    });
+    await new Promise((resolve, reject) => {
+      scanFixture.once("error", reject);
+      scanFixture.listen(scanSock, resolve);
+    });
+
+    const configPath = path.join(configScratch, "config.json");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        listen: { host: "127.0.0.1", port: 1 },
+        static: [
+          { url: "/", dir: "./ui" },
+          { url: "/assets", dir: "./other-assets" },
+        ],
+        sockets: [
+          { name: "raw", path: rawSock, protocol: "raw" },
+          { name: "socutil", path: socutilSock, protocol: "socutil" },
+        ],
+      }),
+    );
+
+    {
+      const rejected = Bun.spawnSync([exe, "--listen", "0.0.0.0", "--port", "0"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      assert.equal(rejected.exitCode, 2);
+      assert.match(rejected.stderr.toString(), /loopback/);
+      console.log("ok non-loopback CLI host is rejected");
+    }
+
+    const configServer = Bun.spawn(
+      [exe, "--config", configPath, "--port", "0", "--dir", path.join(configScratch, "scan")],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const configStderr = [];
+    void (async () => {
+      for await (const chunk of configServer.stderr) configStderr.push(Buffer.from(chunk));
+    })();
+
+    let base2;
+    try {
+      {
+        let output = "";
+        const reader = configServer.stdout.getReader();
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          output += Buffer.from(value).toString("utf8");
+          const match = /socutil listening on (http:\/\/[^\s/]+)\//.exec(output);
+          if (match) {
+            base2 = match[1];
+            break;
+          }
+        }
+      }
+      assert.ok(
+        base2,
+        "config server did not print a listening URL:\n" + Buffer.concat(configStderr).toString("utf8"),
+      );
+
+      {
+        const response = await get("/", base2);
+        assertStatus(response, 200, "config GET /");
+        assert.match(await response.text(), /custom root/);
+        console.log("ok configured / replaces the embedded UI");
+      }
+
+      {
+        const response = await get("/assets/app.js", base2);
+        assertStatus(response, 200, "config GET /assets/app.js");
+        assert.match(await response.text(), /from prefix/);
+        console.log("ok longest static prefix wins");
+      }
+
+      {
+        const response = await fetch(base2 + "/assets", { redirect: "manual" });
+        assertStatus(response, 301, "config GET /assets");
+        assert.equal(response.headers.get("location"), "/assets/");
+        const dir = await get("/assets/", base2);
+        assertStatus(dir, 200, "config GET /assets/");
+        assert.match(await dir.text(), /assets index/);
+        console.log("ok directory redirect and index");
+      }
+
+      {
+        const response = await get("/does-not-exist", base2);
+        assertStatus(response, 404, "config missing file");
+        const text = await response.text();
+        assert.doesNotMatch(text, /socutil/);
+        console.log("ok missing file is 404 without embedded fallback");
+      }
+
+      {
+        const response = await get("/%2e%2e/outside.txt", base2);
+        assertStatus(response, 404, "config traversal");
+        if (symlinkCreated) {
+          const escaped = await get("/escape.txt", base2);
+          assertStatus(escaped, 404, "config symlink escape");
+          console.log("ok traversal and symlink escape are refused");
+        } else {
+          console.log("ok traversal is refused (symlink test skipped: no symlink privilege)");
+        }
+      }
+
+      {
+        const response = await get("/", base2);
+        assertStatus(response, 200, "config HEAD /");
+        const head = await fetch(base2 + "/", { method: "HEAD" });
+        assert.equal(head.status, 200);
+        assert.equal(head.headers.get("content-type"), "text/html; charset=utf-8");
+        assert.ok(Number(head.headers.get("content-length")) > 0);
+        assert.equal(await head.text(), "");
+        assert.match(await response.text(), /custom root/);
+        console.log("ok static HEAD has headers and no body");
+      }
+
+      {
+        const response = await fetch(base2 + "/", { method: "POST" });
+        assertStatus(response, 405, "config POST /");
+        assert.match(response.headers.get("allow") ?? "", /GET/);
+        console.log("ok static non-GET is 405");
+      }
+
+      {
+        const listing = await (await get("/api/sockets", base2)).json();
+        const names = listing.sockets.map((socket) => socket.name);
+        assert.deepEqual(names.slice(0, 2), ["raw", "socutil"]);
+        assert.equal(listing.sockets[0].protocol, "raw");
+        assert.equal(listing.sockets[1].protocol, "socutil");
+        const scanned = listing.sockets.find((socket) => socket.name === "scan.extra.sock");
+        assert.ok(scanned, "scanned socket should be listed after configured ones");
+        assert.equal(scanned.protocol, "raw");
+        assert.ok(names.indexOf("scan.extra.sock") > names.indexOf("socutil"));
+        console.log("ok sockets list configured then scanned with protocol");
+      }
+
+      {
+        const sse = new SseSession(base2).open("/api/events?id=cfgraw&name=raw");
+        const ready = await sse.next();
+        assert.equal(ready.event, "ready");
+        const input = await fetch(base2 + "/api/input?id=cfgraw", {
+          method: "POST",
+          body: "hello",
+        });
+        assertStatus(input, 200, "config raw input");
+        const out = await sse.next();
+        assert.equal(out.event, "out");
+        assert.equal(Buffer.from(JSON.parse(out.data).b, "base64").toString("utf8"), "hello");
+        const closed = await fetch(base2 + "/api/close?id=cfgraw", { method: "POST" });
+        assertStatus(closed, 200, "config raw close");
+        const exit = await sse.next();
+        assert.equal(exit.event, "exit");
+        assert.equal(JSON.parse(exit.data).status, undefined);
+        sse.close();
+        console.log("ok raw relay is byte-exact");
+      }
+
+      {
+        const sse = new SseSession(base2).open("/api/events?id=cfgsoc&name=socutil");
+        const ready = await sse.next();
+        assert.equal(ready.event, "ready");
+        const out = await sse.next();
+        assert.equal(out.event, "out");
+        const decoded = Buffer.from(JSON.parse(out.data).b, "base64").toString("utf8");
+        assert.equal(decoded, "failed\n");
+        assert.doesNotMatch(decoded, /command failed/);
+        const exit = await sse.next();
+        assert.equal(exit.event, "exit");
+        const info = JSON.parse(exit.data);
+        assert.equal(info.status, 1);
+        assert.match(info.errtext, /command failed/);
+        sse.close();
+        console.log("ok socutil status line is stripped and surfaced");
+      }
+
+      {
+        const tunnel = new Tunnel("cfgws", "socutil", base2);
+        await tunnel.opened();
+        await tunnel.waitForText("failed\n");
+        assert.equal(tunnel.received, "failed\n");
+        assert.doesNotMatch(tunnel.received, /command failed/);
+        const closed = await tunnel.waitForClose();
+        assert.equal(closed.code, 1000);
+        assert.match(closed.reason, /exit 1/);
+        assert.match(closed.reason, /command failed/);
+        console.log("ok websocket close reason carries status and errtext");
+      }
+    } finally {
+      try {
+        configServer.kill();
+      } catch {}
+      try {
+        await Promise.race([configServer.exited, Bun.sleep(2000)]);
+      } catch {}
+      for (const fixtureServer of [rawFixture, socutilFixture, scanFixture]) {
+        try {
+          await new Promise((resolve) => fixtureServer.close(resolve));
+        } catch {}
+      }
+      fs.rmSync(configScratch, { recursive: true, force: true });
+    }
   }
 
   console.log("PASS");

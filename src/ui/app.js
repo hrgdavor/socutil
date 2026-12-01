@@ -76,6 +76,7 @@ function renderSockets(dirs) {
     button.className = "socket";
     button.title = socket.path;
     button.dataset.name = socket.name;
+    button.title = socket.path;
     if (state.session && state.session.name === socket.name) button.classList.add("active");
 
     const name = document.createElement("span");
@@ -84,7 +85,8 @@ function renderSockets(dirs) {
 
     const dir = document.createElement("span");
     dir.className = "socket-dir";
-    dir.textContent = socket.dir;
+    const protocol = socket.protocol === "socutil" ? "socutil" : socket.protocol || "raw";
+    dir.textContent = [socket.dir, protocol].filter(Boolean).join(" · ");
 
     button.append(name, dir);
     button.addEventListener("click", () => connectTo(socket));
@@ -198,13 +200,18 @@ function connectTail(socket) {
 
   source.addEventListener("exit", (event) => {
     if (state.session !== session) return;
-    let reason = "closed";
+    let message = "closed";
     try {
-      reason = JSON.parse(event.data).reason || reason;
+      const data = JSON.parse(event.data);
+      if (typeof data.status === "number") {
+        message = "exit " + data.status + (data.errtext ? ": " + data.errtext : "");
+      } else if (data.reason) {
+        message = data.reason;
+      }
     } catch {
       /* keep the default */
     }
-    appendText("\n[socket " + reason + "]\n");
+    appendText("\n[socket " + message + "]\n");
     closeSession(false);
   });
 

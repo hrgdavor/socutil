@@ -151,7 +151,7 @@ costs one process, and runs from any shell. Two things still belong to `socutil-
   std.Io instead`), and the Win32 equivalent is waitable handles, a separate implementation. So `tiny`
   is built for `x86_64-linux-musl`, and on Windows the two-thread `socutil-cli` remains the client.
   This is a platform limit, not something more engineering on `tiny` fixes.
-- **Diagnostics.** `socutil-cli` has `-v` and `-h`; `tiny` prints a short usage line and nothing else.
+- **Diagnostics.** `socutil-cli` has `-v` and `-h`; `tiny` has `-h` and `-V`/`--version`, but no verbose mode.
   When a connection misbehaves and you want to see where, the verbose client is the one to reach for.
 
 Nothing else was left: the buffering, the 64 KiB ceiling and the "cannot answer while writing" limit

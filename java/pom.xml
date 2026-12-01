@@ -6,13 +6,13 @@
 
     <groupId>hr.hrg</groupId>
     <artifactId>socutil</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
     <packaging>jar</packaging>
 
     <name>socutil</name>
     <description>
         Java client for the socutil v1 command protocol: one LF-terminated JSON request line,
-        raw stdin, a 4-byte little-endian status, then raw stdout. Client-only and dependency-free
+        raw stdin, a one-line status response, then raw stdout. Client-only and dependency-free
         at runtime; it has no HTTP server and no command server of its own.
     </description>
 

@@ -36,6 +36,9 @@ const http = std.http;
 const net = Io.net;
 
 const sockets = @import("sockets.zig");
+const http_config = @import("http_config.zig");
+const static = @import("static.zig");
+const Protocol = http_config.Protocol;
 
 /// How much unread socket output we are willing to buffer per session.
 const max_pending_output = 1 << 20;
@@ -60,6 +63,8 @@ pub const App = struct {
     gpa: std.mem.Allocator,
     io: Io,
     dirs: []const sockets.Dir,
+    static_mounts: []const http_config.StaticMount = &.{},
+    configured_sockets: []const http_config.Socket = &.{},
     sessions: std.StringHashMapUnmanaged(*Session) = .empty,
     sessions_mutex: Io.Mutex = .init,
 };
@@ -68,6 +73,7 @@ pub const Session = struct {
     app: *App,
     id: []u8,
     path: []u8,
+    protocol: Protocol = .raw,
     stream: net.Stream,
     /// One reference for the HTTP handler, one for the reader thread, plus one
     /// for each in-flight REST call. Guarded by `app.sessions_mutex`.
@@ -76,6 +82,9 @@ pub const Session = struct {
     out: std.ArrayList(u8) = .empty,
     out_done: bool = false,
     out_reason: []const u8 = "eof",
+    /// A `socutil` session's first status line, once the reader has parsed it.
+    status_value: ?i32 = null,
+    errtext: []u8 = &.{},
     write_mutex: Io.Mutex = .init,
     closed: std.atomic.Value(bool) = .init(false),
 
@@ -88,6 +97,7 @@ pub const Session = struct {
         if (remaining != 0) return;
 
         self.out.deinit(app.gpa);
+        if (self.errtext.len != 0) app.gpa.free(self.errtext);
         app.gpa.free(self.id);
         app.gpa.free(self.path);
         app.gpa.destroy(self);
@@ -136,16 +146,38 @@ pub const Session = struct {
         return n;
     }
 
-    const OutputState = struct {
+    pub const OutputState = struct {
         done: bool,
         reason: []const u8,
+        status: ?i32,
+        errtext: []const u8,
     };
 
     fn outputState(self: *Session) OutputState {
         const io = self.app.io;
         self.out_mutex.lockUncancelable(io);
         defer self.out_mutex.unlock(io);
-        return .{ .done = self.out_done, .reason = self.out_reason };
+        return .{
+            .done = self.out_done,
+            .reason = self.out_reason,
+            .status = self.status_value,
+            .errtext = self.errtext,
+        };
+    }
+
+    /// Record the status line parsed by the reader. Synchronised by `out_mutex`, and called before
+    /// `finishOutput` so a browser that sees `done` also sees the status.
+    fn setExit(self: *Session, status: i32, errtext: []const u8) !void {
+        // Allocate before touching the old value: a failed allocation must not leave `errtext`
+        // pointing at freed memory.
+        var copy: []u8 = &.{};
+        if (errtext.len != 0) copy = try self.app.gpa.dupe(u8, errtext);
+        const io = self.app.io;
+        self.out_mutex.lockUncancelable(io);
+        defer self.out_mutex.unlock(io);
+        if (self.errtext.len != 0) self.app.gpa.free(self.errtext);
+        self.errtext = copy;
+        self.status_value = status;
     }
 };
 
@@ -196,6 +228,8 @@ fn route(app: *App, req: *http.Server.Request, stream: net.Stream) !void {
         if (req.head.method != .POST) return methodNotAllowed(req, "POST");
         return handleClose(app, req, query);
     }
+    if (try handleStatic(app, req, path)) return;
+
     if (std.mem.eql(u8, path, "/favicon.ico")) {
         if (!getLike(req)) return methodNotAllowed(req, "GET, HEAD");
         return req.respond("", .{ .status = .no_content, .keep_alive = false });
@@ -207,6 +241,111 @@ fn route(app: *App, req: *http.Server.Request, stream: net.Stream) !void {
     }
 
     return respond(req, .not_found, "text/plain; charset=utf-8", "not found\n");
+}
+
+fn findStaticMount(mounts: []const http_config.StaticMount, url_path: []const u8) ?*const http_config.StaticMount {
+    var best: ?*const http_config.StaticMount = null;
+    for (mounts) |*mount| {
+        if (!mountMatches(mount, url_path)) continue;
+        if (best == null or mount.url.len > best.?.url.len) best = mount;
+    }
+    return best;
+}
+
+fn mountMatches(mount: *const http_config.StaticMount, url_path: []const u8) bool {
+    if (std.mem.eql(u8, mount.url, "/")) return true;
+    if (std.mem.eql(u8, mount.url, url_path)) return true;
+    if (url_path.len <= mount.url.len) return false;
+    return std.mem.startsWith(u8, url_path, mount.url) and url_path[mount.url.len] == '/';
+}
+
+/// Serve a configured static mount. Returns false when no mount matches, so the caller can fall
+/// back to the embedded UI (only when no `/` root is configured).
+fn handleStatic(app: *App, req: *http.Server.Request, path: []const u8) !bool {
+    if (app.static_mounts.len == 0) return false;
+
+    var arena = std.heap.ArenaAllocator.init(app.gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const decoded = static.decodePath(allocator, path) catch {
+        if (findStaticMount(app.static_mounts, "/") != null) {
+            respond(req, .not_found, "text/plain; charset=utf-8", "not found\n") catch {};
+            return true;
+        }
+        return false;
+    };
+
+    const mount = findStaticMount(app.static_mounts, decoded.path) orelse return false;
+    if (!getLike(req)) {
+        try methodNotAllowed(req, "GET, HEAD");
+        return true;
+    }
+
+    const relative = if (std.mem.eql(u8, mount.url, "/"))
+        decoded.path[1..]
+    else if (decoded.path.len == mount.url.len)
+        ""
+    else
+        decoded.path[mount.url.len + 1 ..];
+
+    const resolved = static.resolve(app.io, allocator, mount.dir, relative);
+    switch (resolved.kind) {
+        .missing => {
+            try respond(req, .not_found, "text/plain; charset=utf-8", "not found\n");
+            return true;
+        },
+        .directory => {
+            if (!decoded.trailing_slash) {
+                const location = try std.fmt.allocPrint(allocator, "{s}/", .{decoded.path});
+                try req.respond("", .{
+                    .status = .moved_permanently,
+                    .keep_alive = false,
+                    .extra_headers = &.{
+                        .{ .name = "location", .value = location },
+                        .{ .name = "content-type", .value = "text/plain; charset=utf-8" },
+                    },
+                });
+                return true;
+            }
+
+            const index_relative = if (relative.len == 0)
+                "index.html"
+            else
+                try std.fs.path.join(allocator, &.{ relative, "index.html" });
+            const index = static.resolve(app.io, allocator, mount.dir, index_relative);
+            if (index.kind != .file) {
+                try respond(req, .not_found, "text/plain; charset=utf-8", "not found\n");
+                return true;
+            }
+            try serveStaticFile(req, app, allocator, index.path);
+            return true;
+        },
+        .file => {
+            if (decoded.trailing_slash) {
+                try respond(req, .not_found, "text/plain; charset=utf-8", "not found\n");
+                return true;
+            }
+            try serveStaticFile(req, app, allocator, resolved.path);
+            return true;
+        },
+    }
+}
+
+fn serveStaticFile(
+    req: *http.Server.Request,
+    app: *App,
+    allocator: std.mem.Allocator,
+    real_path: []const u8,
+) !void {
+    const body = static.readFile(app.io, allocator, real_path) catch |err| {
+        std.log.err("socutil: cannot read static file {s}: {s}", .{ real_path, @errorName(err) });
+        return respond(req, .internal_server_error, "text/plain; charset=utf-8", "cannot read file\n");
+    };
+    const bytes = body orelse {
+        return respond(req, .not_found, "text/plain; charset=utf-8", "not found\n");
+    };
+    return respond(req, .ok, static.contentType(real_path), bytes);
 }
 
 fn getLike(req: *const http.Server.Request) bool {
@@ -234,8 +373,25 @@ fn handleSockets(app: *App, req: *http.Server.Request) !void {
         try w.writeByte('}');
     }
     try w.writeAll("],\"sockets\":[");
-    for (scan.entries.items, 0..) |entry, i| {
-        if (i != 0) try w.writeByte(',');
+    var first = true;
+    for (app.configured_sockets) |entry| {
+        if (!first) try w.writeByte(',');
+        first = false;
+        try w.writeAll("{\"name\":");
+        try writeJsonString(w, entry.name);
+        try w.writeAll(",\"file\":");
+        try writeJsonString(w, std.fs.path.basename(entry.path));
+        try w.writeAll(",\"dir\":");
+        try writeJsonString(w, std.fs.path.dirname(entry.path) orelse "");
+        try w.writeAll(",\"path\":");
+        try writeJsonString(w, entry.path);
+        try w.writeAll(",\"protocol\":");
+        try writeJsonString(w, @tagName(entry.protocol));
+        try w.writeByte('}');
+    }
+    for (scan.entries.items) |entry| {
+        if (!first) try w.writeByte(',');
+        first = false;
         try w.writeAll("{\"name\":");
         try writeJsonString(w, entry.name);
         try w.writeAll(",\"file\":");
@@ -246,6 +402,7 @@ fn handleSockets(app: *App, req: *http.Server.Request) !void {
         try writeJsonString(w, entry.dir);
         try w.writeAll(",\"path\":");
         try writeJsonString(w, entry.path);
+        try w.writeAll(",\"protocol\":\"raw\"");
         try w.writeByte('}');
     }
     try w.writeAll("]}");
@@ -271,10 +428,11 @@ fn handleEvents(app: *App, req: *http.Server.Request, query: []const u8) !void {
     };
     defer scan.deinit();
 
-    const entry = scan.find(name) orelse return respondError(req, .not_found, "socket not found");
-    const socket_path = entry.path;
+    const selected = selectSocket(app, name, &scan) orelse
+        return respondError(req, .not_found, "socket not found");
+    const socket_path = selected.path;
 
-    const session = createSession(app, id, socket_path) catch |err| {
+    const session = createSession(app, id, socket_path, selected.protocol) catch |err| {
         std.log.warn("socutil: cannot connect to {s}: {s}", .{ socket_path, @errorName(err) });
         return respondError(req, .bad_gateway, "cannot connect to socket");
     };
@@ -340,13 +498,17 @@ fn handleEvents(app: *App, req: *http.Server.Request, query: []const u8) !void {
 
         const state = session.outputState();
         if (state.done) {
-            var reason_buf: [160]u8 = undefined;
-            const event = std.fmt.bufPrint(
-                &reason_buf,
-                "event: exit\ndata: {{\"reason\":\"{s}\"}}\n\n",
-                .{state.reason},
-            ) catch "event: exit\n\n";
-            sseSend(&body, event) catch {};
+            var aw: Io.Writer.Allocating = .init(app.gpa);
+            defer aw.deinit();
+            const w = &aw.writer;
+            w.writeAll("event: exit\ndata: {\"reason\":") catch break;
+            writeJsonString(w, state.reason) catch break;
+            if (state.status) |status| {
+                w.print(",\"status\":{d},\"errtext\":", .{status}) catch break;
+                writeJsonString(w, state.errtext) catch break;
+            }
+            w.writeAll("}\n\n") catch break;
+            sseSend(&body, w.buffered()) catch {};
             break;
         }
 
@@ -429,10 +591,11 @@ fn handleWebSocket(
     };
     defer scan.deinit();
 
-    const entry = scan.find(name) orelse return respondError(req, .not_found, "socket not found");
-    const socket_path = entry.path;
+    const selected = selectSocket(app, name, &scan) orelse
+        return respondError(req, .not_found, "socket not found");
+    const socket_path = selected.path;
 
-    const session = createSession(app, id, socket_path) catch |err| {
+    const session = createSession(app, id, socket_path, selected.protocol) catch |err| {
         std.log.warn("socutil: cannot connect to {s}: {s}", .{ socket_path, @errorName(err) });
         return respondError(req, .bad_gateway, "cannot connect to socket");
     };
@@ -560,7 +723,8 @@ fn wsWriterLoop(app: *App, session: *Session, ws: *http.Server.WebSocket, ws_mut
 
         const state = session.outputState();
         if (state.done) {
-            wsWriteClose(app, ws, ws_mutex, 1000, state.reason);
+            var reason_buf: [160]u8 = undefined;
+            wsWriteClose(app, ws, ws_mutex, 1000, closeReason(&reason_buf, state));
             return;
         }
 
@@ -574,6 +738,22 @@ fn wsWriterLoop(app: *App, session: *Session, ws: *http.Server.WebSocket, ws_mut
             idle_ticks = 0;
         }
     }
+}
+
+fn closeReason(buffer: []u8, state: Session.OutputState) []const u8 {
+    if (state.status) |status| {
+        const prefix = std.fmt.bufPrint(buffer, "exit {d}", .{status}) catch return "exit";
+        if (state.errtext.len == 0) return prefix;
+        var used = prefix.len;
+        if (used + 2 >= buffer.len) return prefix;
+        buffer[used] = ':';
+        buffer[used + 1] = ' ';
+        used += 2;
+        const take = @min(state.errtext.len, buffer.len - used);
+        @memcpy(buffer[used..][0..take], state.errtext[0..take]);
+        return buffer[0 .. used + take];
+    }
+    return state.reason;
 }
 
 /// A close frame's payload is a 2-byte code followed by up to 123 bytes of
@@ -593,6 +773,15 @@ fn wsWriteClose(app: *App, ws: *http.Server.WebSocket, ws_mutex: *Io.Mutex, code
 fn readerMain(session: *Session) void {
     defer session.release();
 
+    if (session.protocol == .socutil) {
+        readerSocutil(session);
+    } else {
+        readerRaw(session);
+    }
+}
+
+/// `raw`: every socket byte is terminal output.
+fn readerRaw(session: *Session) void {
     var buf: [socket_read_buffer_len]u8 = undefined;
     while (true) {
         var data = [1][]u8{&buf};
@@ -604,12 +793,7 @@ fn readerMain(session: *Session) void {
             return;
         };
         const read_result = result.net_read catch |err| {
-            session.finishOutput(switch (err) {
-                error.ConnectionResetByPeer => "reset",
-                error.SocketUnconnected => "closed",
-                error.ConnectionTimedOut => "timeout",
-                else => "io error",
-            });
+            session.finishOutput(readErrorReason(err));
             return;
         };
         if (read_result.data_len == 0) {
@@ -621,6 +805,136 @@ fn readerMain(session: *Session) void {
             return;
         };
     }
+}
+
+/// `socutil`: the first LF-terminated line is the status line. Hide it from terminal output, parse
+/// it, and relay only the bytes after it. A line too long or not valid UTF-8 is a status-1 failure
+/// with no stdout relayed.
+fn readerSocutil(session: *Session) void {
+    const max_line = 1 << 20;
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(session.app.gpa);
+
+    var in_line = true;
+    var buf: [socket_read_buffer_len]u8 = undefined;
+    while (true) {
+        var data = [1][]u8{&buf};
+        const result = session.app.io.operate(.{ .net_read = .{
+            .socket_handle = session.stream.socket.handle,
+            .data = &data,
+        } }) catch |err| {
+            session.finishOutput(if (err == error.Canceled) "canceled" else "io error");
+            return;
+        };
+        const read_result = result.net_read catch |err| {
+            session.finishOutput(readErrorReason(err));
+            return;
+        };
+        const n = read_result.data_len;
+        if (n == 0) {
+            if (in_line) {
+                if (!setSessionExit(session, parseStatusLine(line.items))) return;
+            }
+            session.finishOutput("eof");
+            return;
+        }
+
+        var offset: usize = 0;
+        if (in_line) {
+            if (std.mem.indexOfScalar(u8, buf[0..n], '\n')) |lf| {
+                line.appendSlice(session.app.gpa, buf[0..lf]) catch {
+                    session.finishOutput("out of memory");
+                    return;
+                };
+                if (line.items.len > max_line) {
+                    session.setExit(1, "status line too long") catch {};
+                    session.finishOutput("eof");
+                    return;
+                }
+                const parsed = parseStatusLine(line.items);
+                if (!setSessionExit(session, parsed)) return;
+                in_line = false;
+                offset = lf + 1;
+                if (!parsed.relay) {
+                    session.finishOutput("invalid status line");
+                    return;
+                }
+            } else {
+                line.appendSlice(session.app.gpa, buf[0..n]) catch {
+                    session.finishOutput("out of memory");
+                    return;
+                };
+                if (line.items.len > max_line) {
+                    session.setExit(1, "status line too long") catch {};
+                    session.finishOutput("eof");
+                    return;
+                }
+                continue;
+            }
+        }
+
+        if (offset < n) {
+            session.pushOutput(buf[offset..n]) catch {
+                session.finishOutput("buffer overflow");
+                return;
+            };
+        }
+    }
+}
+
+fn readErrorReason(err: anyerror) []const u8 {
+    return switch (err) {
+        error.ConnectionResetByPeer => "reset",
+        error.SocketUnconnected => "closed",
+        error.ConnectionTimedOut => "timeout",
+        else => "io error",
+    };
+}
+
+const ParsedStatus = struct {
+    status: i32,
+    errtext: []const u8,
+    relay: bool,
+};
+
+/// The same line grammar as tiny: `<exit> <errtext>`, or a bare errtext line assumed to be status 1.
+fn parseStatusLine(line: []const u8) ParsedStatus {
+    if (!std.unicode.utf8ValidateSlice(line)) {
+        return .{ .status = 1, .errtext = "invalid status line", .relay = false };
+    }
+    if (line.len == 0) return .{ .status = 1, .errtext = "", .relay = true };
+
+    const space = std.mem.indexOfScalar(u8, line, ' ');
+    const token = if (space) |at| line[0..at] else line;
+    if (parseStatusToken(token)) |status| {
+        return .{
+            .status = status,
+            .errtext = if (space) |at| line[at + 1 ..] else "",
+            .relay = true,
+        };
+    }
+    return .{ .status = 1, .errtext = line, .relay = true };
+}
+
+fn parseStatusToken(token: []const u8) ?i32 {
+    if (token.len == 0) return null;
+    var i: usize = 0;
+    if (token[0] == '-') {
+        i = 1;
+        if (i == token.len) return null;
+    }
+    for (token[i..]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return std.fmt.parseInt(i32, token, 10) catch null;
+}
+
+fn setSessionExit(session: *Session, parsed: ParsedStatus) bool {
+    session.setExit(parsed.status, parsed.errtext) catch {
+        session.finishOutput("out of memory");
+        return false;
+    };
+    return true;
 }
 
 fn handleInput(app: *App, req: *http.Server.Request, query: []const u8) !void {
@@ -690,7 +1004,24 @@ fn handleClose(app: *App, req: *http.Server.Request, query: []const u8) !void {
     return respond(req, .ok, "application/json", "{\"ok\":true}\n");
 }
 
-fn createSession(app: *App, id: []const u8, path: []const u8) !*Session {
+const SelectedSocket = struct {
+    path: []const u8,
+    protocol: Protocol,
+};
+
+/// Configured sockets win over freshly scanned names. A request only has the public name; this is
+/// the one place a name becomes a path.
+fn selectSocket(app: *App, name: []const u8, scan: *const sockets.Scan) ?SelectedSocket {
+    for (app.configured_sockets) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            return .{ .path = entry.path, .protocol = entry.protocol };
+        }
+    }
+    const entry = scan.find(name) orelse return null;
+    return .{ .path = entry.path, .protocol = .raw };
+}
+
+fn createSession(app: *App, id: []const u8, path: []const u8, protocol: Protocol) !*Session {
     const session = try app.gpa.create(Session);
     errdefer app.gpa.destroy(session);
 
@@ -698,6 +1029,7 @@ fn createSession(app: *App, id: []const u8, path: []const u8) !*Session {
         .app = app,
         .id = try app.gpa.dupe(u8, id),
         .path = try app.gpa.dupe(u8, path),
+        .protocol = protocol,
         .stream = undefined,
     };
     errdefer app.gpa.free(session.id);
@@ -878,4 +1210,58 @@ test "json string escaping" {
 
     try writeJsonString(&aw.writer, "a\"b\\c\n");
     try std.testing.expectEqualStrings("\"a\\\"b\\\\c\\u000a\"", aw.writer.buffered());
+}
+
+test "status line parsing" {
+    const success = parseStatusLine("0 ");
+    try std.testing.expectEqual(@as(i32, 0), success.status);
+    try std.testing.expectEqualStrings("", success.errtext);
+    try std.testing.expect(success.relay);
+
+    const numeric = parseStatusLine("7 boom");
+    try std.testing.expectEqual(@as(i32, 7), numeric.status);
+    try std.testing.expectEqualStrings("boom", numeric.errtext);
+    try std.testing.expect(numeric.relay);
+
+    const spaced = parseStatusLine("1 a b  c");
+    try std.testing.expectEqualStrings("a b  c", spaced.errtext);
+
+    const signal = parseStatusLine("-11");
+    try std.testing.expectEqual(@as(i32, -11), signal.status);
+    try std.testing.expectEqualStrings("", signal.errtext);
+
+    const bare = parseStatusLine("command failed");
+    try std.testing.expectEqual(@as(i32, 1), bare.status);
+    try std.testing.expectEqualStrings("command failed", bare.errtext);
+    try std.testing.expect(bare.relay);
+
+    const empty = parseStatusLine("");
+    try std.testing.expectEqual(@as(i32, 1), empty.status);
+    try std.testing.expectEqualStrings("", empty.errtext);
+
+    const overflow = parseStatusLine("99999999999 x");
+    try std.testing.expectEqual(@as(i32, 1), overflow.status);
+    try std.testing.expectEqualStrings("99999999999 x", overflow.errtext);
+
+    const invalid_utf8 = parseStatusLine(&.{ 0xff, ' ', 'x' });
+    try std.testing.expectEqual(@as(i32, 1), invalid_utf8.status);
+    try std.testing.expect(!invalid_utf8.relay);
+}
+
+test "static mount matching is boundary-aware and longest wins" {
+    const mounts = [_]http_config.StaticMount{
+        .{ .url = "/", .dir = "/tmp" },
+        .{ .url = "/assets", .dir = "/tmp/assets" },
+        .{ .url = "/assets/deep", .dir = "/tmp/deep" },
+    };
+    try std.testing.expectEqualStrings("/", findStaticMount(&mounts, "/x").?.url);
+    try std.testing.expectEqualStrings("/assets", findStaticMount(&mounts, "/assets").?.url);
+    try std.testing.expectEqualStrings("/assets/deep", findStaticMount(&mounts, "/assets/deep/x").?.url);
+    try std.testing.expectEqualStrings("/", findStaticMount(&mounts, "/assetsx").?.url);
+
+    const only_assets = [_]http_config.StaticMount{
+        .{ .url = "/assets", .dir = "/tmp/assets" },
+    };
+    try std.testing.expect(findStaticMount(&only_assets, "/assetsx") == null);
+    try std.testing.expect(findStaticMount(&only_assets, "/assets/x") != null);
 }

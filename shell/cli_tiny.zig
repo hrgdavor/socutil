@@ -50,6 +50,8 @@ const SockaddrUn = extern struct {
 };
 
 const chunk = 1 << 14;
+/// Kept in sync with `src/version.zig`; tiny is a standalone source file.
+const tiny_version = "0.4.0";
 
 /// TINY-PROTOCOL.md § 9. The preamble is rejected before connecting if it would exceed this.
 const max_preamble = 1 << 20;
@@ -86,6 +88,7 @@ fn usage() void {
         \\  --no-env             omit the env key (the default sends the process environment)
         \\  -t, --timeout <ms>   give up when no activity for this long (exit 124)
         \\  -h, --help           this text
+        \\  -V, --version        print the tiny version
         \\  `command` is a method name (`scan`, `git.status`), never a path. In command mode the
         \\  response starts with one status line (`<exit> <errtext>`); tiny exits with the status
         \\  (128 + signal for a negative status) and writes errtext to stderr. Protocol: TINY-PROTOCOL.md.
@@ -580,6 +583,10 @@ pub fn main(init: std.process.Init) u8 {
             if (std.mem.eql(u8, arg, "--")) {
                 parsing_options = false;
                 continue;
+            }
+            if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
+                _ = writeAll(STDOUT, "tiny " ++ tiny_version ++ "\n");
+                return 0;
             }
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
                 usage();

@@ -13,6 +13,7 @@ const std = @import("std");
 const Io = std.Io;
 const reg = @import("registry.zig");
 const serve = @import("serve.zig");
+const version = @import("version.zig").socutil;
 
 // --------------------------------------------------------------------------------------------- commands
 
@@ -195,6 +196,10 @@ pub fn main(init: std.process.Init) !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg: []const u8 = args[i];
+        if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
+            printVersion(io);
+            return;
+        }
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printUsage();
             return;
@@ -231,6 +236,13 @@ pub fn main(init: std.process.Init) !void {
     try serve.serverLoop(&server);
 }
 
+fn printVersion(io: Io) void {
+    var buffer: [64]u8 = undefined;
+    var stdout: Io.File.Writer = .init(.stdout(), io, &buffer);
+    stdout.interface.print("socutil-fixture {s}\n", .{version}) catch {};
+    stdout.interface.flush() catch {};
+}
+
 fn printUsage() void {
     std.debug.print(
         \\usage: socutil-fixture <socket-path>
@@ -241,6 +253,7 @@ fn printUsage() void {
         \\no runtime JSON configuration.
         \\
         \\  -h, --help          show this help
+        \\  -V, --version       print the socutil-fixture version
         \\
     , .{});
 }

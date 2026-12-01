@@ -28,6 +28,7 @@
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
+const version = @import("version.zig").socutil;
 
 const buf_len: usize = 8192;
 
@@ -57,6 +58,13 @@ fn watchdog(io: Io, timeout_ms: u64) void {
     }
 }
 
+fn printVersion(io: Io) void {
+    var buffer: [64]u8 = undefined;
+    var stdout: Io.File.Writer = .init(.stdout(), io, &buffer);
+    stdout.interface.print("socutil-cli {s}\n", .{version}) catch {};
+    stdout.interface.flush() catch {};
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
@@ -68,6 +76,10 @@ pub fn main(init: std.process.Init) !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
+        if (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version")) {
+            printVersion(io);
+            return;
+        }
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             printUsage();
             return;
@@ -238,6 +250,7 @@ fn printUsage() void {
         \\  -t, --timeout <ms>  give up when neither side moves for this long (default: wait)
         \\  -v, --verbose       print connection progress to stderr
         \\  -h, --help          show this help
+        \\  -V, --version       print the socutil-cli version
         \\
         \\The timeout is an idle timeout and exits with status 124, the same code `timeout(1)`
         \\uses. Without it the relay waits as long as the peer does.
@@ -251,4 +264,3 @@ fn printUsage() void {
         \\
     , .{});
 }
-

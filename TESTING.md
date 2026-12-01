@@ -14,12 +14,12 @@ failure. The runner only orchestrates — order, a bounded timeout per step, one
 summary and a non-zero exit — and each script keeps its own assertions and `ok`/`PASS` output. A missing
 build artifact is reported with the command that produces it (`bun run build`) rather than being skipped.
 
-| Script          | What it covers                                      | In `bun run test`     |
-| --------------- | --------------------------------------------------- | --------------------- |
-| `check-zig.mjs` | resolves and validates the Zig 0.17 toolchain       | yes, first            |
-| `e2e.mjs`       | the HTTP server end to end, both transports         | yes                   |
-| `cli-test.mjs`  | `socutil-cli` against a live fs-meta socket         | yes                   |
-| `ui-smoke.mjs`  | the page in a real browser                          | no, `bun run test:ui` |
+| Script          | What it covers                                                      | In `bun run test`     |
+| --------------- | ------------------------------------------------------------------- | --------------------- |
+| `check-zig.mjs` | resolves and validates the Zig 0.17 toolchain                       | yes, first            |
+| `e2e.mjs`       | HTTP server end to end: embedded UI, config/static, both transports | yes                   |
+| `cli-test.mjs`  | `socutil-cli` against a live fs-meta socket                         | yes                   |
+| `ui-smoke.mjs`  | the page in a real browser                                          | no, `bun run test:ui` |
 
 The browser smoke test needs a real Chromium-compatible browser and is slow, so it is opt-in:
 
@@ -28,7 +28,25 @@ bun run test:ui    # bun ui-smoke.mjs
 ```
  
 The Zig unit tests are separate (`zig build test`): session-id validation, query decoding, JSON escaping,
-suffixes, and now the command registry and v1 server. `bun run test` is the process-level suite.
+static/config parsing, status-line parsing, suffixes, and now the command registry and v1 server.
+`bun run test` is the process-level suite.
+
+`zig build test` covers the HTTP Step 2 surface too:
+
+- `src/http_config.zig` — strict JSON: unknown and duplicate keys at every level, loopback hosts,
+  absolute socket paths, unique names/paths, `/api` reservation, one `/` root, static-directory
+  resolution relative to the config file, and protocol defaults;
+- `src/static.zig` — percent decoding, `..` rejection, root confinement, symlink-escape refusal,
+  file/directory/missing resolution, MIME types and HEAD/405-compatible file reads;
+- `src/server.zig` — static mount boundary and longest-prefix matching, status-line parsing
+  (`<exit> <errtext>`, bare errtext, empty response, negative/overflow), and the existing relay
+  lifecycle.
+
+`e2e.mjs` adds a second server with `--config`: a `/` root replacing the embedded page, a longest-prefix
+`/assets` mount, directory redirects, 404 without embedded fallback, traversal and symlink-escape
+refusal, HEAD/405, configured+scanned `/api/sockets` order and `protocol`, raw byte-exact relay, and
+`socutil` status-line stripping surfaced through SSE and the WebSocket close reason. It also proves
+`--port` overrides a config port and `--dir` adds scanned sockets.
 
 `zig build test` covers the command protocol in two layers:
 

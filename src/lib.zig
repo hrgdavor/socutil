@@ -20,6 +20,8 @@
 //! | `sockets`  | the unix-socket discovery: `Dir`, `Entry`, `Scan`, `makeName`, `scan`      |
 //! | `registry` | the command registry: `Command`, `Descriptor`, `Registry`, both binders   |
 //! | `serve`    | the v1 command server: listener, request parser, status line, dev registry     |
+//! | `http_config` | strict `--config` parsing: listener, static mounts, configured sockets  |
+//! | `static`   | safe static-file resolution and MIME mapping                              |
 //!
 //! `run` owns its own arena, so a caller only needs the I/O handle, a general-purpose allocator,
 //! and a `Config`. The directories in `Config.dirs` are scanned fresh on every request, so a
@@ -37,15 +39,21 @@ pub const server = @import("server.zig");
 pub const sockets = @import("sockets.zig");
 pub const registry = @import("registry.zig");
 pub const serve = @import("serve.zig");
+pub const http_config = @import("http_config.zig");
+pub const static = @import("static.zig");
 
 pub const default_port: u16 = 8765;
 
 /// The server configuration. `dirs` is the set of directories to scan for unix-domain sockets;
-/// a socket is addressed by name (`<dir-name>.<file-name>`), never by path.
+/// a socket is addressed by name (`<dir-name>.<file-name>`), never by path. `static_mounts` and
+/// `configured_sockets` come from `--config`; without them the embedded UI and scanned directories
+/// behave exactly as before.
 pub const Config = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = default_port,
     dirs: std.ArrayList(sockets.Dir) = .empty,
+    static_mounts: []const http_config.StaticMount = &.{},
+    configured_sockets: []const http_config.Socket = &.{},
 };
 
 /// Start the HTTP server and serve until the I/O is canceled. Blocks for the life of the process.
@@ -63,6 +71,8 @@ pub fn run(io: Io, gpa: std.mem.Allocator, config: Config) !void {
         .gpa = gpa,
         .io = io,
         .dirs = dirs,
+        .static_mounts = config.static_mounts,
+        .configured_sockets = config.configured_sockets,
     };
 
     const address = net.IpAddress.resolve(io, config.host, config.port) catch |err| {
@@ -127,4 +137,6 @@ test {
     _ = @import("serve.zig");
     _ = @import("serve_test.zig");
     _ = @import("conformance_test.zig");
+    _ = @import("http_config.zig");
+    _ = @import("static.zig");
 }
