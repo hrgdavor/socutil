@@ -1,10 +1,11 @@
 # Plan: command registry — next steps
 
-**Status: Step 1 and Step 2 complete; released as 0.4.0.** The full Step 1 decision and implementation record — Q1–Q18,
-the v1 registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture — is
-archived in [archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
-implementation are in [http-patterns.md](http-patterns.md). This document is the active plan: **Step 3
-(control/TUI)** and the known backlog.
+**Status: Step 1 and Step 2 complete; released as 0.4.0. Step 3 is specified in
+[control-tui.md](control-tui.md); implementation is pending.** The full Step 1 decision and implementation record —
+Q1–Q18, the v1 registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture
+— is archived in [archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
+implementation are in [http-patterns.md](http-patterns.md). This document is the active plan: **Step 3 (control/TUI)**
+and the known backlog.
 
 ## 1. Current state
 
@@ -34,7 +35,7 @@ These are settled; Step 2/3 must not regress them.
   assumed exit 1. Empty response is exit 1. No separate stderr stream; `errtext` is the diagnostic slot.
 - **`tiny`:** argv-only, frame-free; writes `errtext` to stderr; no explicit cancel and no maximum lifetime; closing
   the connection is the only stop. Kill-on-disconnect is cooperative (a handler that neither reads nor writes can only
-  stop when it returns).
+  stop when it returns). The binary TUI protocol adds cooperative cancel; JSON v1 and `tiny` stay close-only.
 - **Authorization:** same-uid only on POSIX, owner-only socket; Windows ACL gap documented. `mutating`/`privileged` are
   informational, not gates.
 - **Versioning:** v1 in place, no v2; additive optional fields only.
@@ -76,12 +77,27 @@ terminal plus socket list; a configurable static root can replace the embedded p
 - No Java HTTP server, now or in the core.
 - No change to the v1 socket protocol.
 
-## 4. Step 3 — control/TUI
+## 4. Step 3 — control/TUI (specified; implementation pending)
 
-- Define a control channel (frames or a sideband) for terminal **resize**.
-- **No explicit cancel** (Q7): closing the connection remains the only stop.
-- A Java-hosted TUI needs a server implementation in a **separate module**, not the client core.
-- TUI tests do not exist until this step is implemented.
+The full protocol is in [control-tui.md](control-tui.md). The shape:
+
+- **Binary in-band frames, detected by the first byte.** A JSON v1 request starts with `{` (0x7B); a binary session
+  starts with `HELLO` (0x01). No JSON preamble in binary mode.
+- **Frame:** type `u8`, flags `u8`, payload length `u32 LE`, then payload. Types: `HELLO`, `STDIN`, `STDOUT`,
+  `RESIZE`, `CANCEL`, `EXIT`, reserved `CONTROL`.
+- **Hello:** client `HELLO` carries the request (`command`, exactly one of `args`/`params`, `cwd`, `env`, initial
+  rows/cols/pixels); server `HELLO` carries the daemon-assigned `session` and initial size. Client hello → server
+  hello → frames.
+- **Resize:** rows, columns and pixel width/height; optional handler callback.
+- **Cancel:** cooperative; handler observes cancellation and returns; server sends `EXIT` with status 130, then
+  closes. Closing the connection remains the hard stop.
+- **Bridges:** `socutil-tui` (new Zig executable, raw terminal + resize + cancel, no screen logic), a Java JLine TUI
+  module, and the existing browser page carrying the same binary envelope over WebSocket.
+- **HTTP:** add `protocol:"binary"`; the relay passes frames unchanged. The browser page is a text surface, so
+  full-screen ANSI rendering still needs xterm.js and is explicitly deferred.
+
+The JSON v1 protocol and `tiny` are unchanged; the binary side is new and may expand its hello fields while v1 is
+stabilizing.
 
 ## 5. Backlog / known gaps
 
@@ -95,20 +111,22 @@ terminal plus socket list; a configurable static root can replace the embedded p
 | Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
 | CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
-| TUI tests                      | Do not exist; HTTP tests now cover Step 2                              | They belong to Step 3                                 |
+| TUI tests                      | Not implemented; spec is [control-tui.md](control-tui.md)              | Implement with Step 3                                 |
 
 ## 6. Recommended order
 
-1. Step 3 only when a real TUI client needs resize; otherwise keep the raw terminal.
+1. Implement Step 3 from [control-tui.md](control-tui.md): Zig binary server + `socutil-tui` first, then HTTP/browser,
+   then the Java TUI module.
 2. Pull a backlog item only when it blocks a user.
 3. Java wire-case parity and fuzzing are the best next hardening work if no feature is pending.
-4. Keep the v1 socket protocol and the HTTP relay-only boundary unchanged in the meantime.
+4. Keep JSON v1 and the HTTP relay-only boundary unchanged while the binary side stabilizes.
 
 ## 7. References
 
 - [archive/command-registry-step1.md](archive/command-registry-step1.md) — full Step 1 decision and implementation
   record.
 - [http-patterns.md](http-patterns.md) — Step 2 config, static roots, relay and security.
+- [control-tui.md](control-tui.md) — Step 3 binary control/TUI protocol and clients.
 - [TINY-PROTOCOL.md](../TINY-PROTOCOL.md) — request, status line, limits, security, versioning.
 - [REGISTRY.md](../REGISTRY.md) — descriptors, binders, `sys.help`.
 - [conformance/command-registry/README.md](../conformance/command-registry/README.md) — fixture, vectors, external

@@ -1,0 +1,200 @@
+# Control/TUI — Step 3
+
+**Status: specified; implementation pending.** This is the binary, in-band control protocol for terminal commands, the
+thin terminal bridges, and the HTTP/WebSocket path. JSON v1 is unchanged and `tiny` stays v1. The binary protocol is
+detected from the first byte, shares the same socket, and is developed in place as v1 while it stabilizes.
+
+## 1. Scope
+
+- One socket accepts either:
+  - a JSON v1 request (first byte `{`, 0x7B), or
+  - a binary framed session (first byte is a frame type, never 0x7B).
+- Binary frames carry the request hello, stdin, stdout, resize, cancel and exit.
+- A daemon-assigned session id is returned in the server hello.
+- A handler may opt in to resize and cancel callbacks.
+- Three thin bridges: `socutil-tui` (Zig), a Java TUI module (JLine), and the existing browser terminal (binary
+  WebSocket frames). The bridge only relays bytes/events; the TUI logic lives in the daemon command.
+- No separate control socket and no second connection.
+
+## 2. Detection
+
+- Empty connection: wait for the first byte.
+- First byte `0x7B` (`{`): JSON v1 exactly as today (one LF-terminated JSON line, raw stdin, status line, raw stdout).
+- First byte `0x01` (`HELLO`): binary framed session.
+- Any other first byte: close the connection. There is no error line because the client is not speaking a known
+  framing.
+- The binary and JSON protocols never mix on one connection. A binary client sends no JSON preamble.
+
+## 3. Frame layout
+
+```text
+byte 0      frame type
+byte 1      flags (reserved, 0 for now)
+bytes 2..5  payload length, u32 little-endian
+bytes 6..   payload
+```
+
+- A zero-length payload is valid for frames that need no data (`CANCEL`).
+- Maximum payload: 16 MiB. A larger frame closes the connection.
+- Flags are reserved and must be 0; a nonzero flag closes the connection.
+- The first frame from the client must be `HELLO` (0x01). Any other first type closes the connection.
+
+| type      | name      | direction       | payload                      |
+| --------- | --------- | --------------- | ---------------------------- |
+| 0x01      | `HELLO`   | both            | UTF-8 JSON object            |
+| 0x02      | `STDIN`   | client → server | raw bytes                    |
+| 0x03      | `STDOUT`  | server → client | raw bytes                    |
+| 0x04      | `RESIZE`  | client → server | UTF-8 JSON object            |
+| 0x05      | `CANCEL`  | client → server | empty                        |
+| 0x06      | `EXIT`    | server → client | UTF-8 JSON object            |
+| 0x07      | `CONTROL` | both            | reserved for future metadata |
+| 0x08–0x7A | —         | —               | reserved                     |
+| 0x7B      | —         | —               | reserved: JSON v1 first byte |
+
+## 4. Hello
+
+### Client hello (first frame)
+
+`HELLO` payload, JSON:
+
+```json
+{
+  "v": 1,
+  "command": "app",
+  "args": [],
+  "cwd": "/home/me/proj",
+  "env": { "TERM": "xterm-256color" },
+  "rows": 24,
+  "cols": 80,
+  "width_px": 0,
+  "height_px": 0
+}
+```
+
+- Exactly one of `args` or `params`, as in v1. `command`, `cwd`, and the request rules are the same; the hello replaces
+  the JSON preamble and nothing else.
+- `rows`/`cols` are the initial terminal size; `width_px`/`height_px` may be 0 when unknown.
+- The client may omit `env`; `cwd` is required.
+- Unknown hello fields are ignored (the hello is the place for expansion).
+- `v` is currently 1.
+
+### Server hello (first server frame)
+
+`HELLO` payload, JSON:
+
+```json
+{
+  "v": 1,
+  "session": "8f3c...",
+  "rows": 24,
+  "cols": 80,
+  "width_px": 0,
+  "height_px": 0
+}
+```
+
+- `session` is daemon-assigned and unique for the life of the connection. Treat it as an opaque string in logs/UI;
+  frames do not need to repeat it.
+- The size is the initial size accepted by the daemon.
+- The server sends this before any `STDOUT`.
+- If the client hello is invalid, the server sends `EXIT` with `status:1` and `errtext` if it can, then closes.
+
+Sequence: client `HELLO` → server `HELLO` → either side's frames → server `EXIT` → close.
+
+## 5. Data, resize and cancel
+
+### Client frames
+
+- `STDIN`: raw terminal input bytes. No newline is added or interpreted.
+- `RESIZE`: JSON `{"rows":24,"cols":80,"width_px":0,"height_px":0}`. Rows/cols are required; pixel fields default to
+  0. The server calls the handler's resize callback if registered; otherwise it stores the latest size.
+- `CANCEL`: empty. The server marks the call canceled and calls the optional cancel callback. The handler observes
+  cancellation cooperatively and returns. The server then sends `EXIT` with `status:130` and closes. A handler that
+  ignores cancellation can delay the exit; closing the connection remains a hard stop.
+- `CONTROL`: reserved; ignored in v1.
+
+### Server frames
+
+- `STDOUT`: raw command output bytes. Order is preserved across frames.
+- `EXIT`: JSON `{"status":0,"errtext":""}`. `status` is a signed int32; negative values keep the `-signal` meaning.
+  `errtext` may be empty. This frame replaces the v1 status line in binary mode. After `EXIT`, the server closes.
+- `CONTROL`: reserved.
+
+### Handler API
+
+- `Context.onResize` optional callback receives `(rows, cols, width_px, height_px)`.
+- `Context.onCancel` optional callback; the existing cooperative cancellation flag is set as well.
+- A handler that does not register callbacks can ignore both events; the framework still stores the latest size and
+  cancel flag.
+- Resize and cancel callbacks run on the control/read path, not the stdout path. They must not block indefinitely.
+
+## 6. Bridges
+
+### `socutil-tui` (Zig)
+
+- New thin executable, separate from `tiny` (which stays v1 and single-purpose).
+- Connects, puts the terminal in raw mode, reads the initial size, sends the client `HELLO`, then:
+  - terminal stdin bytes → `STDIN` frames,
+  - `SIGWINCH` → `RESIZE` with rows/cols/pixels,
+  - `STDOUT` frames → terminal stdout,
+  - `Ctrl-C` → `CANCEL` (not a raw byte),
+  - `EXIT` → restore the terminal and exit with the status (negative → 128 + signal).
+- It owns no alternate screen, cursor or redraw logic; the daemon command does. It must restore termios and the cursor
+  on every exit path.
+- A second Ctrl-C after cancel closes the connection immediately.
+
+### Java TUI
+
+- Separate `java-tui` Maven module; the core `hr.hrg.socutil` stays dependency-free.
+- Uses JLine for raw terminal mode and terminal size; speaks the same binary frames through a small binary client in
+  the core or the TUI module.
+- Same behavior as the Zig bridge: relay bytes, send resize, Ctrl-C → cancel, restore terminal.
+
+### Browser
+
+- The existing page gains a binary mode: the WebSocket carries the same `[type][flags][length][payload]` envelope.
+- No text frames for control. The page buffers WebSocket messages and reassembles frames; each WS message may contain
+  a partial frame or several frames.
+- It sends the client `HELLO` (with an initial measured size), `STDIN` from the input, `RESIZE` on window resize, and
+  `CANCEL` on the disconnect/cancel action. It renders `STDOUT` as text and exits on `EXIT`.
+- **Limitation:** the existing page is a `<pre>` text surface, not a terminal emulator. It can display plain TUI
+  output and stream bytes, but full-screen ANSI cursor addressing needs xterm.js or an equivalent emulator, which is
+  not part of this step.
+
+## 7. HTTP relay
+
+- Add `protocol:"binary"` to the config/API. The relay passes bytes unchanged and never parses a status line.
+- `raw` stays byte-exact for arbitrary sockets; `socutil` keeps status-line stripping; `binary` is the framed mode.
+- WebSocket only for binary TUI. SSE stays base64/text for the existing tail and is not a binary TUI transport.
+- The browser's WS is binary-only for this mode; no text control frames.
+
+## 8. Security and limits
+
+- Same-uid/socket permissions as v1; binary mode is not a new authorization boundary.
+- Maximum frame 16 MiB; the hello JSON is bounded by 1 MiB.
+- Invalid type, flags, length, hello JSON or hello shape closes the connection.
+- The relay remains loopback-only and does not add an HTTP method-call endpoint.
+- No shell interpretation; `STDIN` is raw bytes.
+
+## 9. Compatibility
+
+- JSON v1 and `tiny` are unchanged.
+- Detection by first byte means a JSON client can never be mistaken for binary; a binary client starts with 0x01.
+- The binary hello is extensible and may gain fields while v1 stabilizes. A later incompatible change can introduce a
+  new binary version inside the hello.
+- `socutil-tui` is a new release binary; `tiny` remains the small non-TUI client.
+
+## 10. Acceptance
+
+- Frame codec, detection, hello exchange, stdout/stdin, resize callback, cancel → exit 130, and bounds.
+- Zig bridge raw-mode/resize/cancel/restore tests where the host allows a PTY.
+- Java TUI module tests against a fake binary server; JLine only in the TUI module.
+- Browser binary frame reassembly and WS relay tests; no text frames.
+- HTTP `protocol:"binary"` relay byte-exactness.
+- JSON v1 and `tiny` regression tests stay green.
+
+## 11. Open items
+
+- Browser full-screen ANSI rendering (xterm.js) is explicitly deferred; the current page remains a text surface.
+- Whether the server should coalesce rapid resize events; latest-size-wins is the default.
+- Exact `session` string format is opaque; the daemon may use random hex.
