@@ -1,11 +1,10 @@
 # Plan: command registry — next steps
 
-**Status: Step 1 and Step 2 complete; released as 0.4.0. Step 3 is specified in
-[control-tui.md](control-tui.md); implementation is pending.** The full Step 1 decision and implementation record —
+**Status: Steps 1–3 complete; released as 0.5.0.** The full Step 1 decision and implementation record —
 Q1–Q18, the v1 registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture
 — is archived in [archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
-implementation are in [http-patterns.md](http-patterns.md). This document is the active plan: **Step 3 (control/TUI)**
-and the known backlog.
+implementation are in [http-patterns.md](http-patterns.md). Step 3 is specified and implemented in
+[control-tui.md](control-tui.md). This document is the active plan for the remaining backlog.
 
 ## 1. Current state
 
@@ -21,7 +20,7 @@ and the known backlog.
 - The HTTP front end is a **relay**, not a method API: optional JSON config, configured or scanned sockets, static
   roots, and raw/socutil status-line handling. No `/api/call` endpoint exists.
 
-No protocol decision is open. The remaining planned step is the control/TUI channel; the rest is backlog.
+All three planned steps are complete. Remaining work is the backlog below; no protocol decision is open.
 
 ## 2. Invariants to keep
 
@@ -77,9 +76,9 @@ terminal plus socket list; a configurable static root can replace the embedded p
 - No Java HTTP server, now or in the core.
 - No change to the v1 socket protocol.
 
-## 4. Step 3 — control/TUI (specified; implementation pending)
+## 4. Step 3 — control/TUI (implemented)
 
-The full protocol is in [control-tui.md](control-tui.md). The shape:
+The full protocol is in [control-tui.md](control-tui.md), released in 0.5.0. The shape:
 
 - **Binary in-band frames, detected by the first byte.** A JSON v1 request starts with `{` (0x7B); a binary session
   starts with `HELLO` (0x01). No JSON preamble in binary mode.
@@ -105,21 +104,20 @@ stabilizing.
 | ------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------- |
 | Cooperative kill-on-disconnect | Accepted limitation for handlers that neither read nor write           | A watcher/process-cancel design if it becomes painful |
 | Java client timeouts           | Not implemented                                                        | Add per-call timeout when a caller needs it           |
-| Maven publication              | `hr.hrg.socutil:0.4.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
-| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.4.0        |
+| Maven publication              | `hr.hrg.socutil:0.5.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
+| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.5.0        |
 | Java wire-case parity          | Java runs the 16 call vectors; 14 wire cases are Zig-only              | Optional Java-against-Zig-fixture integration         |
 | Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
 | CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
-| TUI tests                      | Not implemented; spec is [control-tui.md](control-tui.md)              | Implement with Step 3                                 |
+| Browser ANSI TUI               | Text surface only; no xterm.js                                         | Add xterm.js if full-screen browser TUI is wanted     |
 
 ## 6. Recommended order
 
-1. Implement Step 3 from [control-tui.md](control-tui.md): Zig binary server + `socutil-tui` first, then HTTP/browser,
-   then the Java TUI module.
-2. Pull a backlog item only when it blocks a user.
-3. Java wire-case parity and fuzzing are the best next hardening work if no feature is pending.
-4. Keep JSON v1 and the HTTP relay-only boundary unchanged while the binary side stabilizes.
+1. Pull a backlog item only when it blocks a user.
+2. Java wire-case parity and fuzzing are the best next hardening work.
+3. Browser ANSI rendering is the only known Step 3 limitation; add xterm.js only if full-screen browser TUI is needed.
+4. Keep JSON v1, the binary frame layout and the HTTP relay-only boundary stable.
 
 ## 7. References
 

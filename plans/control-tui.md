@@ -1,6 +1,6 @@
 # Control/TUI — Step 3
 
-**Status: specified; implementation pending.** This is the binary, in-band control protocol for terminal commands, the
+**Status: implemented and released in 0.5.0.** This is the binary, in-band control protocol for terminal commands, the
 thin terminal bridges, and the HTTP/WebSocket path. JSON v1 is unchanged and `tiny` stays v1. The binary protocol is
 detected from the first byte, shares the same socket, and is developed in place as v1 while it stabilizes.
 
@@ -146,8 +146,8 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 ### Java TUI
 
 - Separate `java-tui` Maven module; the core `hr.hrg.socutil` stays dependency-free.
-- Uses JLine for raw terminal mode and terminal size; speaks the same binary frames through a small binary client in
-  the core or the TUI module.
+- Uses JLine for raw terminal mode and terminal size; speaks the same binary frames through its own small binary
+  client, so the module is standalone.
 - Same behavior as the Zig bridge: relay bytes, send resize, Ctrl-C → cancel, restore terminal.
 
 ### Browser
@@ -155,6 +155,8 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 - The existing page gains a binary mode: the WebSocket carries the same `[type][flags][length][payload]` envelope.
 - No text frames for control. The page buffers WebSocket messages and reassembles frames; each WS message may contain
   a partial frame or several frames.
+- A configured binary socket carries `command`, optional `args` and optional `cwd`; `/api/sockets` exposes them so the
+  page can build the HELLO. Scanned sockets have no such metadata and are not binary-connectable from the page.
 - It sends the client `HELLO` (with an initial measured size), `STDIN` from the input, `RESIZE` on window resize, and
   `CANCEL` on the disconnect/cancel action. It renders `STDOUT` as text and exits on `EXIT`.
 - **Limitation:** the existing page is a `<pre>` text surface, not a terminal emulator. It can display plain TUI

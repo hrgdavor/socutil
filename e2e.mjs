@@ -158,8 +158,17 @@ class Tunnel {
     this.ws = new WebSocket(tunnelUrl(id, socketName, baseUrl));
     this.ws.binaryType = "arraybuffer";
     this.received = "";
+    this.receivedBytes = new Uint8Array(0);
     this.closed = null;
     this.ws.addEventListener("message", (event) => {
+      const bytes =
+        typeof event.data === "string"
+          ? new TextEncoder().encode(event.data)
+          : new Uint8Array(event.data);
+      const merged = new Uint8Array(this.receivedBytes.length + bytes.length);
+      merged.set(this.receivedBytes);
+      merged.set(bytes, this.receivedBytes.length);
+      this.receivedBytes = merged;
       this.received +=
         typeof event.data === "string"
           ? event.data
@@ -182,6 +191,23 @@ class Tunnel {
 
   send(text) {
     this.ws.send(new TextEncoder().encode(text));
+  }
+
+  sendBytes(bytes) {
+    this.ws.send(bytes);
+  }
+
+  async waitForBytes(expected) {
+    const deadline = Date.now() + 10_000;
+    while (this.receivedBytes.length < expected.length) {
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `timed out waiting for ${expected.length} bytes; got ${this.receivedBytes.length}`,
+        );
+      }
+      await Bun.sleep(20);
+    }
+    assert.deepEqual(Array.from(this.receivedBytes.slice(0, expected.length)), Array.from(expected));
   }
 
   async waitForText(text, label) {
@@ -601,12 +627,16 @@ try {
 
     const rawSock = path.join(configScratch, "raw.sock");
     const socutilSock = path.join(configScratch, "socutil.sock");
+    const binarySock = path.join(configScratch, "binary.sock");
     const scanSock = path.join(configScratch, "scan", "extra.sock");
     const rawFixture = net.createServer((socket) => {
       socket.on("data", (data) => socket.write(data));
     });
     const socutilFixture = net.createServer((socket) => {
       socket.end("1 command failed: Nope\nfailed\n");
+    });
+    const binaryFixture = net.createServer((socket) => {
+      socket.on("data", (data) => socket.write(data));
     });
     const scanFixture = net.createServer((socket) => {
       socket.on("data", (data) => socket.write(data));
@@ -618,6 +648,10 @@ try {
     await new Promise((resolve, reject) => {
       socutilFixture.once("error", reject);
       socutilFixture.listen(socutilSock, resolve);
+    });
+    await new Promise((resolve, reject) => {
+      binaryFixture.once("error", reject);
+      binaryFixture.listen(binarySock, resolve);
     });
     await new Promise((resolve, reject) => {
       scanFixture.once("error", reject);
@@ -636,6 +670,14 @@ try {
         sockets: [
           { name: "raw", path: rawSock, protocol: "raw" },
           { name: "socutil", path: socutilSock, protocol: "socutil" },
+          {
+            name: "binary",
+            path: binarySock,
+            protocol: "binary",
+            command: "app.tui",
+            args: ["--plain", "x"],
+            cwd: "/tmp",
+          },
         ],
       }),
     );
@@ -747,13 +789,18 @@ try {
       {
         const listing = await (await get("/api/sockets", base2)).json();
         const names = listing.sockets.map((socket) => socket.name);
-        assert.deepEqual(names.slice(0, 2), ["raw", "socutil"]);
+        assert.deepEqual(names.slice(0, 3), ["raw", "socutil", "binary"]);
         assert.equal(listing.sockets[0].protocol, "raw");
         assert.equal(listing.sockets[1].protocol, "socutil");
+        const binaryEntry = listing.sockets[2];
+        assert.equal(binaryEntry.protocol, "binary");
+        assert.equal(binaryEntry.command, "app.tui");
+        assert.deepEqual(binaryEntry.args, ["--plain", "x"]);
+        assert.equal(binaryEntry.cwd, "/tmp");
         const scanned = listing.sockets.find((socket) => socket.name === "scan.extra.sock");
         assert.ok(scanned, "scanned socket should be listed after configured ones");
         assert.equal(scanned.protocol, "raw");
-        assert.ok(names.indexOf("scan.extra.sock") > names.indexOf("socutil"));
+        assert.ok(names.indexOf("scan.extra.sock") > names.indexOf("binary"));
         console.log("ok sockets list configured then scanned with protocol");
       }
 
@@ -808,6 +855,22 @@ try {
         assert.match(closed.reason, /command failed/);
         console.log("ok websocket close reason carries status and errtext");
       }
+
+      {
+        const response = await get("/api/events?id=cfgbinsse&name=binary", base2);
+        assertStatus(response, 400, "binary SSE is not a transport");
+        console.log("ok binary sockets require websocket");
+      }
+
+      {
+        const tunnel = new Tunnel("cfgbinary", "binary", base2);
+        await tunnel.opened();
+        const payload = Uint8Array.of(0x00, 0x01, 0x7f, 0x80, 0xff, 0x0a);
+        tunnel.sendBytes(payload);
+        await tunnel.waitForBytes(payload);
+        tunnel.close();
+        console.log("ok binary websocket relay is byte-exact");
+      }
     } finally {
       try {
         configServer.kill();
@@ -815,7 +878,7 @@ try {
       try {
         await Promise.race([configServer.exited, Bun.sleep(2000)]);
       } catch {}
-      for (const fixtureServer of [rawFixture, socutilFixture, scanFixture]) {
+      for (const fixtureServer of [rawFixture, socutilFixture, binaryFixture, scanFixture]) {
         try {
           await new Promise((resolve) => fixtureServer.close(resolve));
         } catch {}

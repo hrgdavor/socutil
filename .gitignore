@@ -12,3 +12,4 @@ shell/cli_tiny
 
 # Java module output
 java/target/
+java-tui/target/

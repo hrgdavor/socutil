@@ -26,6 +26,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const net = Io.net;
 const registry = @import("registry.zig");
+const binary = @import("binary.zig");
 
 /// TINY-PROTOCOL.md §9: the maximum preamble line, including its LF.
 pub const max_preamble: usize = 1 << 20;
@@ -60,6 +61,7 @@ pub const RequestError = error{
     InvalidCwd,
     InvalidArgs,
     InvalidParams,
+    InvalidSize,
     TooManyArgs,
     TooManyEnv,
     TooManyParams,
@@ -469,10 +471,35 @@ fn asInteger(value: JsonValue) RequestError!i64 {
 /// Parse and validate one v1 request line. The line is not modified; every returned slice lives
 /// in `arena`. Framing (the LF) is the caller's business.
 pub fn parseRequest(arena: std.mem.Allocator, line: []const u8) RequestError!Request {
+    const root = try parseJsonLine(arena, line);
+    return parseRequestObject(arena, root, null);
+}
+
+pub const Hello = struct {
+    request: Request,
+    size: binary.Size,
+};
+
+/// The binary hello is the v1 request object plus the initial terminal size. Unknown keys are
+/// ignored exactly as in v1, so the hello can gain fields while the protocol stabilizes.
+pub fn parseHello(arena: std.mem.Allocator, line: []const u8) RequestError!Hello {
+    const root = try parseJsonLine(arena, line);
+    var size: binary.Size = .{};
+    const request = try parseRequestObject(arena, root, &size);
+    return .{ .request = request, .size = size };
+}
+
+fn parseJsonLine(arena: std.mem.Allocator, line: []const u8) RequestError!JsonValue {
     if (line.len == 0) return error.InvalidRequest;
     if (!std.unicode.utf8ValidateSlice(line)) return error.InvalidUtf8;
+    return parseJson(arena, line) catch |err| return mapJsonError(err);
+}
 
-    const root = parseJson(arena, line) catch |err| return mapJsonError(err);
+fn parseRequestObject(
+    arena: std.mem.Allocator,
+    root: JsonValue,
+    size_out: ?*binary.Size,
+) RequestError!Request {
     if (root != .object) return error.InvalidRequest;
 
     var version: ?i64 = null;
@@ -495,6 +522,16 @@ pub fn parseRequest(arena: std.mem.Allocator, line: []const u8) RequestError!Req
             cwd = try asString(field.value);
         } else if (std.mem.eql(u8, field.name, "env")) {
             env = try parseEnv(arena, field.value);
+        } else if (size_out) |size| {
+            if (std.mem.eql(u8, field.name, "rows")) {
+                size.rows = try parseSizeValue(field.value);
+            } else if (std.mem.eql(u8, field.name, "cols")) {
+                size.cols = try parseSizeValue(field.value);
+            } else if (std.mem.eql(u8, field.name, "width_px")) {
+                size.width_px = try parseSizeValue(field.value);
+            } else if (std.mem.eql(u8, field.name, "height_px")) {
+                size.height_px = try parseSizeValue(field.value);
+            }
         }
         // Unknown keys are ignored on purpose: that is how a v1 server accepts an additive field.
     }
@@ -518,6 +555,15 @@ pub fn parseRequest(arena: std.mem.Allocator, line: []const u8) RequestError!Req
         .cwd = working_dir,
         .env = env,
     };
+}
+
+fn parseSizeValue(value: JsonValue) RequestError!u32 {
+    const number = switch (value) {
+        .number => |text| std.fmt.parseInt(i64, text, 10) catch return error.InvalidSize,
+        else => return error.InvalidSize,
+    };
+    if (number < 0 or number > std.math.maxInt(u32)) return error.InvalidSize;
+    return @intCast(number);
 }
 
 fn parseArgs(arena: std.mem.Allocator, value: JsonValue) RequestError![]const []const u8 {
@@ -618,6 +664,7 @@ pub fn requestErrorText(err: anyerror) []const u8 {
         error.InvalidCwd => "invalid request: cwd must be an absolute path\n",
         error.InvalidArgs => "invalid request: args must be an array of strings\n",
         error.InvalidParams => "invalid request: exactly one of args or params is required\n",
+        error.InvalidSize => "invalid request: rows, cols, width_px and height_px must be non-negative integers\n",
         error.TooManyArgs => "invalid request: too many args\n",
         error.TooManyEnv => "invalid request: too many env entries\n",
         error.TooManyParams => "invalid request: too many params\n",
@@ -717,12 +764,41 @@ fn handleConnectionInner(
     defer arena_state.deinit();
     const allocator = arena_state.allocator();
 
-    // One buffer for the whole connection: the preamble reader keeps the bytes after the LF as
+    // One buffer for the whole connection: the v1 preamble reader keeps the bytes after the LF as
     // stdin, which is the property a separate line buffer would lose.
     const read_buffer = try allocator.alloc(u8, max_preamble);
     var reader = stream.reader(io, read_buffer);
 
-    const line = readPreamble(&reader.interface) catch |err| {
+    const first = reader.interface.peekByte() catch |err| switch (err) {
+        // An empty connection is not speaking a known framing either, but v1 has always answered
+        // it with the missing-preamble rejection; preserve that byte-for-byte regression.
+        error.EndOfStream => return handleJsonConnection(io, reg, stream, allocator, &reader.interface),
+        else => return,
+    };
+    if (first == '{') {
+        return handleJsonConnection(io, reg, stream, allocator, &reader.interface);
+    }
+    if (first == 0x01) {
+        return handleBinaryConnection(io, gpa, reg, stream, allocator, &reader.interface);
+    }
+    // A bare LF was an empty v1 preamble, and the shared conformance vectors still require its
+    // v1 rejection. Keep that one compatibility byte on the JSON path; other unknown first bytes
+    // close silently, because there is no framing to answer with.
+    if (first == '\n') {
+        return handleJsonConnection(io, reg, stream, allocator, &reader.interface);
+    }
+    // The first byte is neither JSON v1 nor a binary HELLO. There is no framing to reply with,
+    // so close silently (plans/control-tui.md §2).
+}
+
+fn handleJsonConnection(
+    io: Io,
+    reg: *const registry.Registry,
+    stream: net.Stream,
+    allocator: std.mem.Allocator,
+    reader: *Io.Reader,
+) !void {
+    const line = readPreamble(reader) catch |err| {
         respondError(io, stream, requestErrorText(err));
         return;
     };
@@ -758,7 +834,7 @@ fn handleConnectionInner(
         .allocator = allocator,
         .io = io,
         .registry = reg,
-        .stdin = &reader.interface,
+        .stdin = reader,
         .out = .{ .writer = &writer.interface, .canceled = &canceled },
         .cwd = request.cwd,
         .env = request.env,
@@ -789,4 +865,218 @@ fn handleConnectionInner(
     writeStatusLine(&writer.interface, status, diagnostics.items) catch return;
     writer.interface.writeAll(buffered.written()) catch return;
     writer.interface.flush() catch return;
+}
+
+// --------------------------------------------------------------------------------------------- binary session
+
+fn trimLine(text: []const u8) []const u8 {
+    return std.mem.trimEnd(u8, text, "\r\n");
+}
+
+const BinaryControl = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    stream: net.Stream,
+    reader: *Io.Reader,
+    out: *binary.FrameWriter,
+    queue: *binary.StdinQueue,
+    context: *registry.Context,
+    canceled: *std.atomic.Value(bool),
+    done: *std.atomic.Value(bool),
+
+    fn fail(self: *BinaryControl, message: []const u8) void {
+        // Send EXIT before closing stdin: the handler may otherwise return first and the main
+        // thread would send its own (normal/cancel) EXIT before this protocol error.
+        self.out.sendExit(1, message);
+        self.canceled.store(true, .release);
+        self.queue.closeInput();
+        self.context.invokeCancel();
+        self.stream.shutdown(self.io, .both) catch {};
+    }
+
+    fn peerClosed(self: *BinaryControl) void {
+        self.canceled.store(true, .release);
+        self.queue.closeInput();
+        self.context.invokeCancel();
+    }
+};
+
+fn binaryControlMain(control: *BinaryControl) void {
+    while (!control.done.load(.acquire)) {
+        const header = binary.readHeader(control.reader) catch {
+            if (!control.done.load(.acquire)) control.peerClosed();
+            return;
+        };
+        if (control.done.load(.acquire)) return;
+        if (header.flags != 0) {
+            control.fail("invalid binary frame: flags must be 0");
+            return;
+        }
+        if (header.len > binary.max_payload) {
+            control.fail("invalid binary frame: payload exceeds 16 MiB");
+            return;
+        }
+        const payload = binary.readPayload(control.reader, control.gpa, header.len, binary.max_payload) catch |err| {
+            if (control.done.load(.acquire)) return;
+            switch (err) {
+                error.EndOfStream, error.ReadFailed => control.peerClosed(),
+                error.PayloadTooLarge => control.fail("invalid binary frame: payload too large"),
+                error.OutOfMemory => control.fail("server error: out of memory"),
+            }
+            return;
+        };
+        defer control.gpa.free(payload);
+        if (control.done.load(.acquire)) return;
+
+        switch (header.kind) {
+            @backingInt(binary.FrameType.stdin) => {
+                control.queue.push(payload) catch |err| {
+                    switch (err) {
+                        error.Closed => return,
+                        error.QueueFull => control.fail("invalid binary frame: stdin queue is full"),
+                        error.OutOfMemory => control.fail("server error: out of memory"),
+                    }
+                    return;
+                };
+            },
+            @backingInt(binary.FrameType.resize) => {
+                var resize_arena = std.heap.ArenaAllocator.init(control.gpa);
+                defer resize_arena.deinit();
+                const size = binary.parseResize(resize_arena.allocator(), payload) catch |err| {
+                    control.fail(switch (err) {
+                        error.DuplicateKey => "invalid resize: duplicate key",
+                        error.OutOfMemory => "server error: out of memory",
+                        else => "invalid resize: rows and cols are required non-negative integers",
+                    });
+                    return;
+                };
+                control.context.invokeResize(.{
+                    .rows = size.rows,
+                    .cols = size.cols,
+                    .width_px = size.width_px,
+                    .height_px = size.height_px,
+                });
+            },
+            @backingInt(binary.FrameType.cancel) => {
+                if (payload.len != 0) {
+                    control.fail("invalid cancel frame: payload must be empty");
+                    return;
+                }
+                control.canceled.store(true, .release);
+                control.queue.closeInput();
+                control.context.invokeCancel();
+                // Wait for the handler: the main thread sends EXIT 130 when it returns.
+                return;
+            },
+            @backingInt(binary.FrameType.control) => {
+                // Reserved for future metadata; ignored in binary v1.
+            },
+            else => {
+                control.fail("invalid binary frame type");
+                return;
+            },
+        }
+    }
+}
+
+fn handleBinaryConnection(
+    io: Io,
+    gpa: std.mem.Allocator,
+    reg: *const registry.Registry,
+    stream: net.Stream,
+    allocator: std.mem.Allocator,
+    reader: *Io.Reader,
+) !void {
+    const first = binary.readHeader(reader) catch return;
+    if (first.kind != @backingInt(binary.FrameType.hello) or first.flags != 0) return;
+    if (first.len > binary.max_hello_payload) {
+        var mutex: Io.Mutex = .init;
+        var exit_sent = std.atomic.Value(bool).init(false);
+        var out = binary.FrameWriter.init(gpa, io, stream, &mutex, &exit_sent);
+        out.sendExit(1, "invalid hello: payload exceeds 1 MiB");
+        return;
+    }
+
+    const hello_payload = binary.readPayload(reader, allocator, first.len, binary.max_hello_payload) catch return;
+    var mutex: Io.Mutex = .init;
+    var exit_sent = std.atomic.Value(bool).init(false);
+    var out = binary.FrameWriter.init(gpa, io, stream, &mutex, &exit_sent);
+
+    const hello = parseHello(allocator, hello_payload) catch |err| {
+        out.sendExit(1, trimLine(requestErrorText(err)));
+        return;
+    };
+
+    var session_buffer: [32]u8 = undefined;
+    const session = binary.makeSessionId(io, &session_buffer);
+    out.sendHello(session, hello.size) catch return;
+
+    var diagnostics: std.ArrayList(u8) = .empty;
+    defer diagnostics.deinit(allocator);
+    const shape: registry.CallShape = if (hello.request.args) |args|
+        .{ .args = args }
+    else
+        .{ .params = hello.request.params.? };
+
+    var prepared = registry.prepare(reg, allocator, hello.request.command, shape, &diagnostics) catch |err| {
+        const text = if (diagnostics.items.len != 0)
+            diagnostics.items
+        else
+            requestErrorText(if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRequest);
+        out.sendExit(1, trimLine(text));
+        return;
+    };
+    defer prepared.deinit(allocator);
+
+    var queue = binary.StdinQueue.init(gpa, io);
+    defer queue.deinit();
+    var canceled = std.atomic.Value(bool).init(false);
+    var done = std.atomic.Value(bool).init(false);
+
+    var context: registry.Context = .{
+        .allocator = allocator,
+        .io = io,
+        .registry = reg,
+        .stdin = &queue.reader,
+        .out = .{ .writer = &out.writer, .canceled = &canceled },
+        .cwd = hello.request.cwd,
+        .env = hello.request.env,
+        .bindings = &prepared.bindings,
+    };
+    context.setSize(.{
+        .rows = hello.size.rows,
+        .cols = hello.size.cols,
+        .width_px = hello.size.width_px,
+        .height_px = hello.size.height_px,
+    });
+
+    var control = BinaryControl{
+        .gpa = gpa,
+        .io = io,
+        .stream = stream,
+        .reader = reader,
+        .out = &out,
+        .queue = &queue,
+        .context = &context,
+        .canceled = &canceled,
+        .done = &done,
+    };
+    const control_thread = std.Thread.spawn(.{}, binaryControlMain, .{&control}) catch {
+        out.sendExit(1, "server error: cannot start control thread");
+        return;
+    };
+
+    const status = registry.invoke(&prepared, &context, &diagnostics);
+
+    done.store(true, .release);
+    if (!exit_sent.load(.acquire)) {
+        const final_status: i32 = if (canceled.load(.acquire)) 130 else status;
+        const text = if (final_status == 130) "canceled" else trimLine(diagnostics.items);
+        out.sendExit(final_status, text);
+    }
+    // Close both directions only after EXIT is flushed. This also wakes a control thread blocked
+    // in a read; shutting down only the read side does not reliably interrupt it on Windows.
+    stream.shutdown(io, .both) catch {};
+    queue.closeInput();
+    control_thread.join();
 }

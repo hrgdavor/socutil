@@ -73,6 +73,20 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(fixture);
 
+    // The raw-terminal bridge for the binary TUI protocol. Linux-only: it owns termios, SIGWINCH
+    // and poll, and the daemon command owns the screen (plans/control-tui.md).
+    if (target.result.os.tag == .linux) {
+        const tui = b.addExecutable(.{
+            .name = "socutil-tui",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("shell/socutil_tui.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        b.installArtifact(tui);
+    }
+
     // `zig build run -- --dir /run --port 0` passes the arguments through to the built executable.
     const run_step = b.step("run", "Run socutil: zig build run -- [options] [directory...]");
     const run_cmd = b.addRunArtifact(exe);

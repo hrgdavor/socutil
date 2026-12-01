@@ -50,6 +50,10 @@ refusal, HEAD/405, configured+scanned `/api/sockets` order and `protocol`, raw b
 
 `zig build test` covers the command protocol in two layers:
 
+- binary framing and the terminal session in `src/binary.zig` and `src/serve_test.zig`: HELLO
+  exchange and opaque session, initial size, STDIN/STDOUT frames, resize callback, cancel -> 130,
+  handler errors -> EXIT 1, invalid flags/length/type/hello, first-byte detection and silent close,
+  plus the unchanged JSON v1 empty-preamble regression;
 - unit tests in `src/registry.zig` and `src/serve.zig` — name grammar, descriptor validation, both
   binders sharing defaults and errors, request-envelope parsing (exactly one shape, duplicate keys,
   limits, UTF-8/NUL), `sys.help` modes and the status-line codec;
@@ -95,6 +99,18 @@ no-LF line), `sys.help --json` schema parsing, `errorText`, stdin/stdout relay, 
 the shared conformance `call` cases (`ConformanceTest`). CI runs the same command under JDK 25 in a
 separate job.
 
+The standalone Java TUI bridge is a second module:
+
+```sh
+JAVA_HOME="C:\Program Files\Java\jdk-25" mvn -o -B -f java-tui/pom.xml test
+```
+
+Its 19 tests cover the local frame codec (round trip, flags, type, 16 MiB/1 MiB limits), EXIT status
+mapping, server HELLO parsing, and a real `AF_UNIX` fake server for client HELLO fields/env, server
+HELLO, STDIN/STDOUT, RESIZE, CANCEL -> EXIT 130 and malformed frames. The module has no test-time TTY
+requirement; a separate dumb-terminal process smoke sends Ctrl-C through the bridge and confirms CANCEL
+and exit 130. CI runs the same Maven command in a separate `java-tui` job under JDK 25.
+
 The end-to-end test builds nothing: build first (it says so if the binary is missing). It starts the
 server on port 0, reads the port from the server's own startup line, and drives a real unix socket with a
 greeting, an echo round trip, a clean `EOF` exit, and the error statuses above, over both transports. It
@@ -117,4 +133,11 @@ DevTools Protocol. It runs the same scenario twice: the default tunnel, then the
 `?transport=sse`. It looks for Chrome or a Chromium on the usual paths (`CHROME`, or `--chrome <path>`,
 overrides that) and prints `SKIP` and exits 0 when none is installed; the server-side test is the mandatory
 one, and this one is an enhancement. Its profile and fixture live under the project's
-`.tmp/socutil-ui-smoke/`.
+`.tmp/socutil-ui-smoke/`. The browser test also loads a configured `protocol:"binary"` socket and checks the
+client HELLO (configured command/args/cwd and measured size), binary reassembly across WS messages,
+STDOUT/exit display, RESIZE on window resize, CANCEL, and that no text control frames are sent.
+
+`socutil-tui` is Linux-only and has no committed automation yet; a PTY run against `socutil serve`
+checks raw mode, echo, SIGWINCH -> RESIZE, Ctrl-C -> CANCEL/130 and termios restoration. The binary
+protocol itself is covered by `zig build test` (`src/binary.zig` and the binary tests in
+`src/serve_test.zig`).

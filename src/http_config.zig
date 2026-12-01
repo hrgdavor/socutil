@@ -14,6 +14,7 @@ const Io = std.Io;
 pub const Protocol = enum {
     raw,
     socutil,
+    binary,
 };
 
 pub const Socket = struct {
@@ -22,6 +23,10 @@ pub const Socket = struct {
     /// The exact absolute Unix socket path; never accepted from a request.
     path: []const u8,
     protocol: Protocol = .raw,
+    /// Binary mode only: trusted request metadata used to build the browser HELLO.
+    command: ?[]const u8 = null,
+    args: []const []const u8 = &.{},
+    cwd: []const u8 = "/",
 };
 
 pub const StaticMount = struct {
@@ -54,6 +59,9 @@ const RawSocket = struct {
     name: []const u8,
     path: []const u8,
     protocol: Protocol = .raw,
+    command: ?[]const u8 = null,
+    args: ?[]const []const u8 = null,
+    cwd: ?[]const u8 = null,
 };
 
 const RawConfig = struct {
@@ -137,10 +145,37 @@ pub fn load(io: Io, allocator: std.mem.Allocator, path: []const u8) !Config {
                 if (std.mem.eql(u8, existing.name, entry.name)) return error.DuplicateSocketName;
                 if (std.mem.eql(u8, existing.path, entry.path)) return error.DuplicateSocketPath;
             }
+
+            var command: ?[]const u8 = null;
+            var args: []const []const u8 = &.{};
+            var cwd: []const u8 = "/";
+            if (entry.protocol == .binary) {
+                const binary_command = entry.command orelse return error.BinaryCommandRequired;
+                if (binary_command.len == 0 or std.mem.indexOfScalar(u8, binary_command, 0) != null) {
+                    return error.InvalidBinaryCommand;
+                }
+                command = binary_command;
+                args = entry.args orelse &.{};
+                for (args) |arg| {
+                    if (std.mem.indexOfScalar(u8, arg, 0) != null) return error.InvalidBinaryArgs;
+                }
+                cwd = entry.cwd orelse "/";
+                if (cwd.len == 0 or !std.fs.path.isAbsolute(cwd) or
+                    std.mem.indexOfScalar(u8, cwd, 0) != null)
+                {
+                    return error.InvalidBinaryCwd;
+                }
+            } else if (entry.command != null or entry.args != null or entry.cwd != null) {
+                return error.BinaryFieldsOnNonBinary;
+            }
+
             sockets[count] = .{
                 .name = entry.name,
                 .path = entry.path,
                 .protocol = entry.protocol,
+                .command = command,
+                .args = args,
+                .cwd = cwd,
             };
             count += 1;
         }
@@ -196,6 +231,52 @@ fn resolveStaticDir(
     var dir = Io.Dir.openDirAbsolute(io, canonical, .{}) catch return error.InvalidStaticDir;
     dir.close(io);
     return canonical;
+}
+
+test "a valid binary socket carries command, args and cwd" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const relative = try std.fs.path.join(a, &.{ ".zig-cache/tmp", &tmp.sub_path });
+    const root = try Io.Dir.cwd().realPathFileAlloc(io, relative, a);
+    const socket_path = try std.fs.path.join(a, &.{ root, "bin.sock" });
+
+    const Good = struct {
+        sockets: []const struct {
+            name: []const u8,
+            path: []const u8,
+            protocol: []const u8,
+            command: []const u8,
+            args: []const []const u8,
+            cwd: []const u8,
+        },
+    };
+    const text = try std.json.Stringify.valueAlloc(a, Good{
+        .sockets = &.{.{
+            .name = "bin",
+            .path = socket_path,
+            .protocol = "binary",
+            .command = "app.tui",
+            .args = &.{ "--plain", "x" },
+            .cwd = "/tmp",
+        }},
+    }, .{});
+    const config_path = try writeConfigFile(io, a, root, "binary.json", text);
+
+    const loaded = try load(io, a, config_path);
+    try std.testing.expectEqual(@as(usize, 1), loaded.sockets.len);
+    const entry = loaded.sockets[0];
+    try std.testing.expectEqual(Protocol.binary, entry.protocol);
+    try std.testing.expectEqualStrings("app.tui", entry.command.?);
+    try std.testing.expectEqual(@as(usize, 2), entry.args.len);
+    try std.testing.expectEqualStrings("--plain", entry.args[0]);
+    try std.testing.expectEqualStrings("x", entry.args[1]);
+    try std.testing.expectEqualStrings("/tmp", entry.cwd);
 }
 
 test "loopback and socket names" {
@@ -297,6 +378,13 @@ test "config rejects unknown, duplicate and invalid values" {
         .{ .name = "host.json", .text = "{\"listen\":{\"host\":\"0.0.0.0\"}}", .expected = error.InvalidHost },
         .{ .name = "port.json", .text = "{\"listen\":{\"port\":70000}}", .expected = error.InvalidPort },
         .{ .name = "protocol.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"other\"}]}", .expected = error.InvalidProtocol },
+        .{ .name = "binarycommand.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"binary\"}]}", .expected = error.BinaryCommandRequired },
+        .{ .name = "emptybinarycommand.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"binary\",\"command\":\"\"}]}", .expected = error.InvalidBinaryCommand },
+        .{ .name = "binarycwd.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"binary\",\"command\":\"app\",\"cwd\":\"relative\"}]}", .expected = error.InvalidBinaryCwd },
+        .{ .name = "binaryargs.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"binary\",\"command\":\"app\",\"args\":\"nope\"}]}", .expected = error.InvalidJson },
+        .{ .name = "binaryargnul.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"binary\",\"command\":\"app\",\"args\":[\"a\\u0000b\"]}]}", .expected = error.InvalidBinaryArgs },
+        .{ .name = "binaryfieldraw.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"raw\",\"command\":\"app\"}]}", .expected = error.BinaryFieldsOnNonBinary },
+        .{ .name = "binaryfieldssocutil.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\",\"protocol\":\"socutil\",\"args\":[]}]}", .expected = error.BinaryFieldsOnNonBinary },
         .{ .name = "badname.json", .text = "{\"sockets\":[{\"name\":\"bad name\",\"path\":\"/x\"}]}", .expected = error.InvalidSocketName },
         .{ .name = "relpath.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"db.sock\"}]}", .expected = error.RelativeSocketPath },
         .{ .name = "dupname.json", .text = "{\"sockets\":[{\"name\":\"db\",\"path\":\"/x\"},{\"name\":\"db\",\"path\":\"/y\"}]}", .expected = error.DuplicateSocketName },

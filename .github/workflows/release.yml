@@ -46,6 +46,9 @@ jobs:
             else
               cp zig-out/bin/socutil "dist/$pkg/socutil"
               cp zig-out/bin/socutil-cli "dist/$pkg/socutil-cli"
+              if [[ "$target" == *linux* ]]; then
+                cp zig-out/bin/socutil-tui "dist/$pkg/socutil-tui"
+              fi
             fi
             cp README.md SHELL.md TINY-PROTOCOL.md REGISTRY.md "dist/$pkg/"
 

@@ -12,6 +12,7 @@ const Io = std.Io;
 const net = Io.net;
 const registry = @import("registry.zig");
 const serve = @import("serve.zig");
+const binary = @import("binary.zig");
 
 // --------------------------------------------------------------------------------------------- test registry
 
@@ -139,6 +140,88 @@ fn testRegistry() !registry.Registry {
     try reg.add(signal_descriptor, signal_handler);
     try reg.add(empty_descriptor, empty_handler);
     try reg.add(stream_descriptor, stream_handler);
+    return reg;
+}
+
+const bin_echo_descriptor = registry.Descriptor{
+    .name = "bin.echo",
+    .summary = "Binary test: echo stdin until 0x04",
+    .usage = "bin.echo",
+    .streaming = true,
+};
+
+fn binEchoHandler(context: *registry.Context) anyerror!i32 {
+    var buffer: [4096]u8 = undefined;
+    while (true) {
+        var data = [_][]u8{buffer[0..]};
+        const n = context.stdin.readVec(&data) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        if (n == 0) break;
+        if (std.mem.indexOfScalar(u8, buffer[0..n], 0x04)) |at| {
+            if (at != 0) try context.write(buffer[0..at]);
+            return 0;
+        }
+        try context.write(buffer[0..n]);
+        try context.flush();
+    }
+    return 0;
+}
+
+var resize_rows = std.atomic.Value(u32).init(0);
+var resize_cols = std.atomic.Value(u32).init(0);
+var cancel_seen = std.atomic.Value(bool).init(false);
+
+fn testResizeCallback(_: *registry.Context, rows: u32, cols: u32, _: u32, _: u32) void {
+    resize_rows.store(rows, .release);
+    resize_cols.store(cols, .release);
+}
+
+fn testCancelCallback(_: *registry.Context) void {
+    cancel_seen.store(true, .release);
+}
+
+const bin_control_descriptor = registry.Descriptor{
+    .name = "bin.control",
+    .summary = "Binary test: announce size, then wait for control events",
+    .usage = "bin.control",
+    .streaming = true,
+};
+
+fn binControlHandler(context: *registry.Context) anyerror!i32 {
+    context.setOnResize(testResizeCallback);
+    context.setOnCancel(testCancelCallback);
+    const initial = context.latestResize();
+    try context.print("size={d}x{d}\n", .{ initial.rows, initial.cols });
+
+    var buffer: [1024]u8 = undefined;
+    while (true) {
+        var data = [_][]u8{buffer[0..]};
+        _ = context.stdin.readVec(&data) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+    }
+    return 0;
+}
+
+const bin_fail_descriptor = registry.Descriptor{
+    .name = "bin.fail",
+    .summary = "Binary test: return a handler error",
+    .usage = "bin.fail",
+};
+
+fn binFailHandler(_: *registry.Context) anyerror!i32 {
+    return error.BinaryFailure;
+}
+
+fn binaryRegistry() !registry.Registry {
+    var reg = try testRegistry();
+    errdefer reg.deinit();
+    try reg.add(bin_echo_descriptor, binEchoHandler);
+    try reg.add(bin_control_descriptor, binControlHandler);
+    try reg.add(bin_fail_descriptor, binFailHandler);
     return reg;
 }
 
@@ -364,6 +447,25 @@ test "unknown keys are ignored, as v1 requires" {
     try std.testing.expectEqual(@as(usize, 0), request.env.len);
 }
 
+test "the binary hello parser reads size and ignores unknown fields" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const hello = try serve.parseHello(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","rows":24,"cols":80,"width_px":640,"height_px":480,"future":{"a":1}}
+    );
+    try std.testing.expectEqualStrings("args", hello.request.command);
+    try std.testing.expectEqual(@as(u32, 24), hello.size.rows);
+    try std.testing.expectEqual(@as(u32, 80), hello.size.cols);
+    try std.testing.expectEqual(@as(u32, 640), hello.size.width_px);
+    try std.testing.expectEqual(@as(u32, 480), hello.size.height_px);
+
+    try std.testing.expectError(error.InvalidSize, serve.parseHello(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","rows":-1}
+    ));
+}
+
 // --------------------------------------------------------------------------------------------- end to end
 
 test "argv and named params produce the same result over the socket" {
@@ -581,4 +683,273 @@ test "the listener socket is owner-only on POSIX" {
     defer dir.close(io);
     const stat = try dir.statFile(io, name, .{});
     try std.testing.expectEqual(@as(u32, 0o600), stat.permissions.toMode() & 0o777);
+}
+
+// --------------------------------------------------------------------------------------------- binary wire
+
+const BinaryFrame = struct {
+    kind: u8,
+    payload: []u8,
+};
+
+fn writeFrame(writer: *Io.Writer, kind: u8, payload: []const u8) !void {
+    try binary.writeFrame(writer, kind, payload);
+    try writer.flush();
+}
+
+fn writeRawFrameHeader(writer: *Io.Writer, kind: u8, flags: u8, length: u32) !void {
+    var header: [6]u8 = undefined;
+    header[0] = kind;
+    header[1] = flags;
+    std.mem.writeInt(u32, header[2..6], length, .little);
+    try writer.writeAll(&header);
+    try writer.flush();
+}
+
+fn readFrame(reader: *Io.Reader, allocator: std.mem.Allocator) !BinaryFrame {
+    const header = try binary.readHeader(reader);
+    try std.testing.expectEqual(@as(u8, 0), header.flags);
+    if (header.len > binary.max_payload) return error.PayloadTooLarge;
+    const payload = try binary.readPayload(reader, allocator, header.len, binary.max_payload);
+    return .{ .kind = header.kind, .payload = payload };
+}
+
+fn freeFrame(frame: BinaryFrame) void {
+    if (frame.payload.len != 0) std.testing.allocator.free(frame.payload);
+}
+
+fn helloPayload(allocator: std.mem.Allocator, command: []const u8, extra: []const u8) ![]u8 {
+    return std.fmt.allocPrint(
+        allocator,
+        "{{\"v\":1,\"command\":\"{s}\",\"args\":[],\"cwd\":\"/tmp\",\"rows\":24,\"cols\":80{s}}}",
+        .{ command, extra },
+    );
+}
+
+fn jsonStatus(payload: []const u8) i32 {
+    const key = "\"status\":";
+    const at = std.mem.indexOf(u8, payload, key) orelse return -999;
+    const rest = payload[at + key.len ..];
+    var end: usize = 0;
+    while (end < rest.len and (rest[end] == '-' or std.ascii.isDigit(rest[end]))) end += 1;
+    return std.fmt.parseInt(i32, rest[0..end], 10) catch -999;
+}
+
+fn binaryConnect(path: []const u8) !net.Stream {
+    const address = try net.UnixAddress.init(path);
+    return address.connect(std.testing.io);
+}
+
+test "binary hello, session, stdin and stdout" {
+    var reg = try binaryRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const stream = try binaryConnect(server.path);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    const hello = try helloPayload(std.testing.allocator, "bin.echo", "");
+    defer std.testing.allocator.free(hello);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+
+    const server_hello = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(server_hello);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), server_hello.kind);
+    try std.testing.expect(std.mem.indexOf(u8, server_hello.payload, "\"v\":1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, server_hello.payload, "\"session\":\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, server_hello.payload, "\"rows\":24") != null);
+
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin), "hello");
+    const output = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(output);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.stdout)), output.kind);
+    try std.testing.expectEqualStrings("hello", output.payload);
+
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin), "\x04");
+    const exit = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(exit);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+    try std.testing.expectEqual(@as(i32, 0), jsonStatus(exit.payload));
+}
+
+test "binary handler failure sends EXIT with status 1" {
+    var reg = try binaryRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const stream = try binaryConnect(server.path);
+    defer stream.close(io);
+
+    var write_buffer: [2048]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    const hello = try helloPayload(std.testing.allocator, "bin.fail", "");
+    defer std.testing.allocator.free(hello);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [2048]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const server_hello = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(server_hello);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), server_hello.kind);
+
+    const exit = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(exit);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+    try std.testing.expectEqual(@as(i32, 1), jsonStatus(exit.payload));
+    try std.testing.expect(std.mem.indexOf(u8, exit.payload, "BinaryFailure") != null);
+}
+
+test "binary resize callback and cancel -> 130" {
+    resize_rows.store(0, .release);
+    resize_cols.store(0, .release);
+    cancel_seen.store(false, .release);
+
+    var reg = try binaryRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const stream = try binaryConnect(server.path);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    const hello = try helloPayload(std.testing.allocator, "bin.control", "");
+    defer std.testing.allocator.free(hello);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const server_hello = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(server_hello);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), server_hello.kind);
+
+    const initial = try readFrame(&reader.interface, std.testing.allocator);
+    var initial_text: std.ArrayList(u8) = .empty;
+    defer initial_text.deinit(std.testing.allocator);
+    var first_frame = initial;
+    while (true) {
+        try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.stdout)), first_frame.kind);
+        try initial_text.appendSlice(std.testing.allocator, first_frame.payload);
+        freeFrame(first_frame);
+        if (std.mem.eql(u8, initial_text.items, "size=24x80\n")) break;
+        first_frame = try readFrame(&reader.interface, std.testing.allocator);
+    }
+    try std.testing.expectEqualStrings("size=24x80\n", initial_text.items);
+
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.resize), "{\"rows\":30,\"cols\":100,\"width_px\":640,\"height_px\":480}");
+    var waited_ms: usize = 0;
+    while (resize_rows.load(.acquire) == 0 and waited_ms < 2000) : (waited_ms += 10) {
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expectEqual(@as(u32, 30), resize_rows.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 100), resize_cols.load(.acquire));
+
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.cancel), "");
+    const exit = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(exit);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+    try std.testing.expectEqual(@as(i32, 130), jsonStatus(exit.payload));
+    try std.testing.expect(cancel_seen.load(.acquire));
+}
+
+test "binary invalid hello and invalid frames close with EXIT" {
+    var reg = try binaryRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 5);
+    defer server.stop();
+
+    const io = std.testing.io;
+
+    {
+        const stream = try binaryConnect(server.path);
+        defer stream.close(io);
+        var write_buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), "{");
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        const exit = try readFrame(&reader.interface, std.testing.allocator);
+        defer freeFrame(exit);
+        try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+        try std.testing.expectEqual(@as(i32, 1), jsonStatus(exit.payload));
+        try std.testing.expect(std.mem.indexOf(u8, exit.payload, "invalid request") != null);
+    }
+
+    {
+        const stream = try binaryConnect(server.path);
+        defer stream.close(io);
+        var write_buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), "{\"v\":1,\"command\":\"bin.echo\",\"args\":[],\"cwd\":\"/tmp\"}");
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        const hello = try readFrame(&reader.interface, std.testing.allocator);
+        defer freeFrame(hello);
+        try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), hello.kind);
+
+        try writeRawFrameHeader(&writer.interface, @backingInt(binary.FrameType.stdin), 1, 0);
+        const exit = try readFrame(&reader.interface, std.testing.allocator);
+        defer freeFrame(exit);
+        try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+        try std.testing.expectEqual(@as(i32, 1), jsonStatus(exit.payload));
+        try std.testing.expect(std.mem.indexOf(u8, exit.payload, "flags") != null);
+    }
+
+    {
+        const stream = try binaryConnect(server.path);
+        defer stream.close(io);
+        var write_buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), "{\"v\":1,\"command\":\"bin.echo\",\"args\":[],\"cwd\":\"/tmp\"}");
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        const hello = try readFrame(&reader.interface, std.testing.allocator);
+        defer freeFrame(hello);
+
+        try writeRawFrameHeader(&writer.interface, @backingInt(binary.FrameType.stdin), 0, @intCast(binary.max_payload + 1));
+        const exit = try readFrame(&reader.interface, std.testing.allocator);
+        defer freeFrame(exit);
+        try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
+        try std.testing.expect(std.mem.indexOf(u8, exit.payload, "exceeds 16 MiB") != null);
+    }
+
+    {
+        const stream = try binaryConnect(server.path);
+        defer stream.close(io);
+        var write_buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        // A non-HELLO first frame closes silently.
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin), "x");
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        const bytes = try reader.interface.allocRemaining(std.testing.allocator, .limited(1024));
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expectEqual(@as(usize, 0), bytes.len);
+    }
+
+    {
+        const stream = try binaryConnect(server.path);
+        defer stream.close(io);
+        var write_buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        try writer.interface.writeAll("x");
+        try writer.interface.flush();
+        try stream.shutdown(io, .send);
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        const bytes = try reader.interface.allocRemaining(std.testing.allocator, .limited(1024));
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expectEqual(@as(usize, 0), bytes.len);
+    }
 }

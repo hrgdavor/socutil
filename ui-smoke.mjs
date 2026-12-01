@@ -63,6 +63,9 @@ await new Promise((resolve, reject) => {
 
 const server = Bun.spawn([exe, "--port", "0", "--dir", sockDir], { stdout: "pipe", stderr: "pipe" });
 let chromeProcess;
+let binaryServer;
+let binaryFixture;
+let binaryScratch;
 
 const cleanup = () => {
   try {
@@ -135,6 +138,20 @@ async function target() {
     await Bun.sleep(200);
   }
   throw new Error("the browser never offered a page target");
+}
+
+async function readListeningUrl(proc) {
+  let output = "";
+  const reader = proc.stdout.getReader();
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    output += Buffer.from(value).toString("utf8");
+    const match = /socutil listening on (http:\/\/[^\s/]+)\//.exec(output);
+    if (match) return match[1];
+  }
+  throw new Error("server did not print a listening URL");
 }
 
 const page = await target();
@@ -241,12 +258,183 @@ async function scenario(label, kind) {
   );
 }
 
+function makeBinaryFrame(type, payload) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const frame = Buffer.alloc(6 + body.length);
+  frame[0] = type;
+  frame[1] = 0;
+  frame.writeUInt32LE(body.length, 2);
+  body.copy(frame, 6);
+  return frame;
+}
+
+const binaryState = {
+  helloCount: 0,
+  hello: null,
+  resizeCount: 0,
+  cancelCount: 0,
+  badFrame: false,
+};
+
+function binaryFixtureHandler(socket) {
+  let buffer = Buffer.alloc(0);
+  const send = (type, payload) => {
+    if (!socket.destroyed) socket.write(makeBinaryFrame(type, payload));
+  };
+
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 6) {
+      const type = buffer[0];
+      const flags = buffer[1];
+      const length = buffer.readUInt32LE(2);
+      if (flags !== 0 || length > 16 * 1024 * 1024) {
+        binaryState.badFrame = true;
+        socket.end();
+        return;
+      }
+      if (buffer.length < 6 + length) break;
+      const payload = buffer.subarray(6, 6 + length);
+      buffer = buffer.subarray(6 + length);
+
+      if (type === 0x01) {
+        binaryState.helloCount += 1;
+        try {
+          binaryState.hello = JSON.parse(payload.toString("utf8"));
+        } catch {
+          binaryState.badFrame = true;
+        }
+        const hello = makeBinaryFrame(
+          0x01,
+          JSON.stringify({ v: 1, session: "ui-test", rows: 24, cols: 80, width_px: 0, height_px: 0 }),
+        );
+        // Split the server HELLO across two writes so the page must reassemble a frame.
+        socket.write(hello.subarray(0, 3));
+        setTimeout(() => {
+          if (!socket.destroyed) {
+            socket.write(
+              Buffer.concat([hello.subarray(3), makeBinaryFrame(0x03, "binary online\n")]),
+            );
+          }
+        }, 20);
+      } else if (type === 0x02) {
+        send(0x03, Buffer.concat([Buffer.from("echo:"), payload]));
+      } else if (type === 0x04) {
+        binaryState.resizeCount += 1;
+        send(0x03, "[resize]\n");
+      } else if (type === 0x05) {
+        binaryState.cancelCount += 1;
+        send(0x06, JSON.stringify({ status: 130, errtext: "canceled" }));
+        socket.end();
+      } else {
+        binaryState.badFrame = true;
+        socket.end();
+      }
+    }
+  });
+}
+
 try {
   await scenario("ws", "ws");
 
   // The same page over the tail transport, reloaded with ?transport=sse.
   await send("Page.navigate", { url: base + "/?transport=sse" });
   await scenario("sse", "sse");
+
+  // A configured binary socket: HELLO, STDOUT, RESIZE, CANCEL and EXIT over binary WS frames.
+  binaryScratch = path.join(scratch, "binary");
+  fs.rmSync(binaryScratch, { recursive: true, force: true });
+  fs.mkdirSync(binaryScratch, { recursive: true });
+  const binarySock = path.join(binaryScratch, "binary.sock");
+  binaryState.helloCount = 0;
+  binaryState.hello = null;
+  binaryState.resizeCount = 0;
+  binaryState.cancelCount = 0;
+  binaryState.badFrame = false;
+  binaryFixture = net.createServer(binaryFixtureHandler);
+  await new Promise((resolve, reject) => {
+    binaryFixture.once("error", reject);
+    binaryFixture.listen(binarySock, resolve);
+  });
+  const binaryConfig = path.join(binaryScratch, "config.json");
+  fs.writeFileSync(
+    binaryConfig,
+    JSON.stringify({
+      sockets: [
+        {
+          name: "bin",
+          path: binarySock,
+          protocol: "binary",
+          command: "ui.bin",
+          args: ["--demo"],
+          cwd: "/tmp",
+        },
+      ],
+    }),
+  );
+  binaryServer = Bun.spawn([exe, "--config", binaryConfig, "--port", "0"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const binaryBase = await readListeningUrl(binaryServer);
+  await send("Page.navigate", { url: binaryBase + "/" });
+  await waitFor("document.querySelectorAll('.socket').length === 1", "the binary socket list");
+  check(
+    "the binary socket is marked in the list",
+    String(await evaluate("document.querySelector('.socket-dir').textContent")).includes("binary"),
+  );
+  check(
+    "the cancel action starts hidden",
+    Boolean(await evaluate("document.getElementById('cancel').hidden")),
+  );
+  await evaluate("document.querySelector('.socket').click(); true");
+  await waitFor("document.getElementById('input').disabled === false", "the binary input to enable");
+  await waitFor(
+    "document.getElementById('output').textContent.includes('binary online')",
+    "the binary greeting",
+  );
+  check("the binary session uses the binary protocol", String(await evaluate("state.session && state.session.protocol")) === "binary");
+  check("the page sends exactly one client HELLO", binaryState.helloCount === 1, String(binaryState.helloCount));
+  check("the HELLO carries configured command", binaryState.hello?.command === "ui.bin", JSON.stringify(binaryState.hello));
+  check("the HELLO carries configured args", JSON.stringify(binaryState.hello?.args) === '["--demo"]');
+  check("the HELLO carries configured cwd", binaryState.hello?.cwd === "/tmp");
+  check("the HELLO carries a measured size", binaryState.hello?.rows > 0 && binaryState.hello?.cols > 0);
+  check(
+    "the cancel action is available for binary mode",
+    !Boolean(await evaluate("document.getElementById('cancel').hidden")),
+  );
+
+  await evaluate(
+    "const input=document.getElementById('input'); input.value='hello'; document.getElementById('input-form').requestSubmit(); true",
+  );
+  await waitFor(
+    "document.getElementById('output').textContent.includes('echo:hello')",
+    "the binary echo",
+  );
+
+  await evaluate("window.dispatchEvent(new Event('resize')); true");
+  {
+    const deadline = Date.now() + 5_000;
+    while (binaryState.resizeCount === 0 && Date.now() < deadline) await Bun.sleep(50);
+  }
+  await waitFor(
+    "document.getElementById('output').textContent.includes('[resize]')",
+    "the binary resize",
+  );
+  check("the page sends RESIZE on window resize", binaryState.resizeCount > 0, String(binaryState.resizeCount));
+
+  await evaluate("document.getElementById('cancel').click(); true");
+  await waitFor(
+    "document.getElementById('status').textContent === 'idle'",
+    "the binary cancel to finish",
+  );
+  await waitFor(
+    "document.getElementById('output').textContent.includes('[exit 130')",
+    "the binary EXIT display",
+  );
+  check("the page sends CANCEL", binaryState.cancelCount === 1, String(binaryState.cancelCount));
+  check("the cancel action hides after EXIT", Boolean(await evaluate("document.getElementById('cancel').hidden")));
+  check("no text control frames reached the binary fixture", binaryState.badFrame === false);
 
   check("no page exception was thrown", exceptions.length === 0, exceptions.join(" | "));
 } catch (error) {
@@ -264,12 +452,20 @@ async function stop(code) {
     await Promise.race([new Promise((resolve) => chromeProcess?.once("exit", resolve)), Bun.sleep(2000)]);
   } catch {}
   try {
+    binaryServer?.kill();
+    await Promise.race([binaryServer?.exited, Bun.sleep(2000)]);
+  } catch {}
+  try {
     server.kill();
     await Promise.race([server.exited, Bun.sleep(2000)]);
   } catch {}
   try {
     await new Promise((resolve) => fixture.close(resolve));
   } catch {}
+  try {
+    await new Promise((resolve) => binaryFixture?.close(resolve));
+  } catch {}
   fs.rmSync(sockPath, { force: true });
+  if (binaryScratch) fs.rmSync(binaryScratch, { recursive: true, force: true });
   process.exit(code);
 }

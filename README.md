@@ -78,11 +78,11 @@ socutil                              # scan the platform defaults, listen on 127
 socutil --port 0 /run /tmp           # any free port; names derive from the basenames
 socutil --dir db=/var/run --port 9000 # the sockets are named db.<file-name>
 socutil --config ./socutil.json      # configured sockets and static roots
-socutil --version                    # socutil 0.4.0
+socutil --version                    # socutil 0.5.0
 ```
 
-The other core Zig binaries report their own versions: `socutil-cli --version`, `socutil-fixture --version` and
-`tiny --version` (Linux).
+The other core Zig binaries report their own versions: `socutil-cli --version`, `socutil-fixture --version`,
+`socutil-tui --version` (Linux) and `tiny --version` (Linux).
 
 | Option                | Meaning                                                                                 |
 | --------------------- | --------------------------------------------------------------------------------------- |
@@ -113,7 +113,15 @@ actually bound, which is what the end-to-end test reads to find its port.
   ],
   "sockets": [
     { "name": "db", "path": "/var/run/postgresql/.s.PGSQL.5432", "protocol": "raw" },
-    { "name": "fsmeta", "path": "/run/fsmeta.sock", "protocol": "socutil" }
+    { "name": "fsmeta", "path": "/run/fsmeta.sock", "protocol": "socutil" },
+    {
+      "name": "tui",
+      "path": "/run/app.sock",
+      "protocol": "binary",
+      "command": "app.tui",
+      "args": ["--plain"],
+      "cwd": "/work"
+    }
   ]
 }
 ```
@@ -124,10 +132,15 @@ actually bound, which is what the end-to-end test reads to find its port.
   reserved, a missing file under a configured root is `404` (never the embedded page), and `/` or a
   directory URL ending `/` serves `index.html`.
 - `sockets[].path` must be absolute and is never accepted from an HTTP request. The public `name`
-  (`[A-Za-z0-9._-]+`) is unique; requests use only that name. `protocol` is `raw` (default, byte-exact)
-  or `socutil` (the first status line is parsed and hidden, then stdout is relayed).
+  (`[A-Za-z0-9._-]+`) is unique; requests use only that name. `protocol` is `raw` (default, byte-exact),
+  `socutil` (the first status line is parsed and hidden, then stdout is relayed), or `binary` (framed
+  terminal protocol).
+- A `binary` socket requires a non-empty `command`; `args` is an optional array of strings and `cwd` an
+  optional absolute path (default `/`). The browser builds its client HELLO from that trusted metadata,
+  and binary sockets are WebSocket-only. `command`, `args` and `cwd` are rejected on `raw`/`socutil`
+  sockets.
 - CLI `--dir` adds scanned sockets alongside configured ones. `/api/sockets` lists configured sockets
-  first, then scanned ones, each with its `protocol`.
+  first, then scanned ones, each with its `protocol`; binary entries also carry `command`, `args` and `cwd`.
 - Unknown or duplicate keys at any level are rejected, as are relative socket paths, duplicate names or
   paths, bad static URLs and missing static directories. Config errors print a reason and exit 2.
 
@@ -152,6 +165,19 @@ value is the exit code, and a negative value is `-signal`. `tiny` writes `errtex
 is no separate stderr channel in the protocol. The details are
 [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and [REGISTRY.md](REGISTRY.md).
 
+`socutil serve` also accepts the binary framed terminal protocol on the same socket: a first byte of
+`0x01` starts a HELLO/STDIN/STDOUT/RESIZE/CANCEL/EXIT session, while `{` remains JSON v1 exactly as
+above. The Linux-only `socutil-tui` bridge is a thin raw-terminal client for it:
+
+```sh
+socutil-tui --socket /tmp/socutil-dev.sock <command> [args...]
+socutil-tui /tmp/socutil-dev.sock <command> [args...]   # or set TUI_SOCKET
+```
+
+It sends the client HELLO, relays terminal bytes, turns Ctrl-C into CANCEL, forwards SIGWINCH as
+RESIZE, and restores the terminal on every exit path. It owns no screen or redraw logic: the daemon
+command owns the TUI. `socutil-tui --version` prints `socutil-tui 0.5.0`.
+
 The Java client is `hr.hrg.socutil` under [`java/`](java/), JDK 25, no runtime dependencies and
 client-only:
 
@@ -166,6 +192,24 @@ try (SocutilClient client = SocutilClient.connect(Path.of("/tmp/socutil-dev.sock
 Every call opens its own connection because v1 is one call per connection. The HTTP UI stays what it
 was: a raw relay over sockets selected by name; no HTTP endpoint invokes commands in this step.
 
+A separate Java TUI bridge lives in [`java-tui/`](java-tui/) (`hr.hrg.socutil.tui`). It is a standalone
+Maven module using JLine 3 and does not add a dependency to the core client. It puts the terminal in raw
+mode, speaks the binary frames directly, relays STDIN/STDOUT, sends RESIZE on `SIGWINCH`, turns Ctrl-C into
+CANCEL, and restores the terminal; it owns no screen or redraw logic. Tests need only a fake `AF_UNIX`
+server, not a TTY:
+
+```sh
+mvn -o -B -f java-tui/pom.xml test
+mvn -o -B -f java-tui/pom.xml package dependency:build-classpath \
+  -Dmdep.outputFile=java-tui/target/classpath.txt
+java --enable-native-access=ALL-UNNAMED \
+  -cp "java-tui/target/classes:$(cat java-tui/target/classpath.txt)" \
+  hr.hrg.socutil.tui.Main --socket /tmp/socutil-dev.sock <command> [args...]
+```
+
+The Java bridge reports `socutil-tui 0.5.0`; use `--enable-native-access=ALL-UNNAMED` for the JLine FFM
+provider. (`java-tui/` is not part of the core `java/` artifact.)
+
 The shared conformance fixture is a separate test-only executable, `socutil-fixture`, built from
 `src/fixture.zig` and installed by `zig build`. Its fixed registry and the shared vectors live in
 [`conformance/command-registry/`](conformance/command-registry/); the fixture is not part of a
@@ -176,8 +220,8 @@ release archive.
 GitHub Releases carry prebuilt binaries for Linux (x86_64/aarch64, static musl), macOS (x86_64/aarch64) and Windows
 (x86_64): <https://github.com/hrgdavor/socutil/releases>. Each archive contains `socutil`, `socutil-cli`, `README.md`,
 `SHELL.md`, `TINY-PROTOCOL.md` and `REGISTRY.md`; the Linux archives also contain the statically linked `tiny` shell
-client. The conformance fixture `socutil-fixture` is built by `zig build` for local/CI use but is deliberately not copied
-into these archives. The release is published by
+client and the `socutil-tui` terminal bridge. The conformance fixture `socutil-fixture` is built by `zig build` for
+local/CI use but is deliberately not copied into these archives. The release is published by
 [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `v*` tag is pushed.
 
 ## Names, not paths
@@ -224,8 +268,8 @@ Every plain response uses `connection: close`; a WebSocket request upgrades inst
 | -------------------------------- | ---------------------------------------------------------------------------- |
 | `GET /`                          | the embedded page, or the configured `/` static root's `index.html`          |
 | `GET /app.js`, `GET /style.css`  | the embedded assets (when no `/` static root is configured)                  |
-| `GET /api/sockets`               | `{"dirs":[{"name","path"}],"sockets":[{"name","file","dirName","dir","path","protocol"}]}` — configured first, then a fresh scan |
-| `GET /api/events?id=&name=`      | an SSE stream for one listed socket: `ready`, then `out` events, then `exit` |
+| `GET /api/sockets`               | `{"dirs":[{"name","path"}],"sockets":[{"name","file","dirName","dir","path","protocol",...}]}` — configured first, then a fresh scan; a binary entry also has `command`, `args`, `cwd` |
+| `GET /api/events?id=&name=`      | an SSE stream for one listed socket: `ready`, then `out` events, then `exit`; binary sockets require `/api/ws` |
 | `GET /api/ws?id=&name=`          | a WebSocket byte tunnel (see below); a plain request is `426`                |
 | `POST /api/input?id=`            | writes the request body to the socket; `{"ok":true,"written":<bytes>}`       |
 | `POST /api/close?id=`            | shuts the socket down and ends the session                                   |
@@ -246,6 +290,11 @@ and every request refers to it as `name=db.postgres.sock`. A configured socket a
 listing with the same fields derived from its path and its configured `protocol`.
 
 The page uses the tunnel by default; add `?transport=sse` to the page URL to use the tail transport.
+A binary socket is WebSocket-only and appears with its `binary` protocol; selecting it sends the client
+HELLO from the configured command/args/cwd, measures the output area for the initial size, sends RESIZE
+on window changes and exposes a Cancel action that sends CANCEL. Its input row sends binary STDIN frames;
+responses are reassembled from binary WebSocket messages and STDOUT is shown as text. There is no
+alternate screen or ANSI terminal emulator behind that surface.
 
 The SSE stream carries three event types:
 
@@ -283,7 +332,8 @@ version is `400`, and a plain request is `426`). After the `101`:
 - a socket EOF closes with code `1000` and the reason, a frame over the read buffer is refused with
   `1009` (`message too big`), and a close frame from the browser shuts the socket down;
 - for a `socutil` socket the first status line is consumed before any binary frame and the close reason
-  carries `exit <status>: <errtext>`.
+  carries `exit <status>: <errtext>`; a `binary` socket is relayed byte-for-byte and the page interprets
+  its HELLO/STDOUT/EXIT frames.
 
 The transport does **not** reassemble WebSocket fragments and does not grow a buffer to fit a message: one
 frame must fit the 64 KiB read buffer, and a protocol that needs to move more uses its own continuation.
@@ -342,17 +392,20 @@ Full detail on what each test covers: [TESTING.md](TESTING.md).
 | `src/server.zig`                | HTTP routing, static mounts, the SSE tail and WebSocket tunnel, session lifecycle                   |
 | `src/sockets.zig`               | socket discovery and the platform rules above                                                       |
 | `src/registry.zig`              | the command registry: descriptors, both binders, `sys.help`                                         |
-| `src/serve.zig`                 | the v1 server: AF_UNIX listener, request parser, status line, dev registry                          |
+| `src/serve.zig`                 | the v1 and binary-frame server: AF_UNIX listener, request/frame parser, dev registry                |
 | `src/serve_test.zig`            | the v1 end-to-end tests over a real socket                                                          |
 | `src/fixture.zig`               | `socutil-fixture`: the fixed conformance registry and its executable                                |
 | `src/conformance_test.zig`      | the Zig runner for the shared conformance vectors                                                   |
 | `src/ui/`                       | the page, script and stylesheet, embedded at build time                                             |
 | `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                               |
+| `java-tui/`                     | the standalone JDK 25 JLine binary TUI bridge (`hr.hrg.socutil.tui`)                                |
 | `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                          |
 | `TINY-PROTOCOL.md`              | the v1 wire: request, status line, limits, security                                                 |
 | `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                         |
 | `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                        |
 | `shell/sock.zig`                | the bash loadable builtin: connect, half-close, close (see SHELL.md)                                |
+| `shell/socutil_tui.zig`         | the Linux-only `socutil-tui` bridge: raw terminal + binary frames                                   |
+| `src/binary.zig`                | the binary frame codec, hello size, stdin queue and frame writer                                    |
 | `check-zig.mjs`                 | toolchain check: says which Zig to use instead of failing vaguely                                   |
 | `e2e.mjs`                       | end-to-end: embedded UI, config/static, configured+scanned sockets, both transports                 |
 | `cli-test.mjs`                  | the CLI against a live fs-meta socket, frame by frame                                               |

@@ -364,6 +364,22 @@ pub const Output = struct {
 
 /// Everything a handler gets. The framework fills it in; a handler reads parameters through the
 /// convenience accessors and writes stdout through `write`/`print`.
+pub const Resize = struct {
+    rows: u32 = 0,
+    cols: u32 = 0,
+    width_px: u32 = 0,
+    height_px: u32 = 0,
+};
+
+pub const ResizeHandler = *const fn (
+    context: *Context,
+    rows: u32,
+    cols: u32,
+    width_px: u32,
+    height_px: u32,
+) void;
+pub const CancelHandler = *const fn (context: *Context) void;
+
 pub const Context = struct {
     allocator: std.mem.Allocator,
     io: Io,
@@ -377,6 +393,55 @@ pub const Context = struct {
     /// never logs or echoes it.
     env: []const EnvEntry = &.{},
     bindings: *const Bindings = undefined,
+    /// Binary-session control callbacks. A handler registers them through the setters below;
+    /// the control thread reads them under the same mutex.
+    on_resize: ?ResizeHandler = null,
+    on_cancel: ?CancelHandler = null,
+    latest_size: Resize = .{},
+    control_mutex: Io.Mutex = .init,
+
+    pub fn setOnResize(self: *Context, callback: ?ResizeHandler) void {
+        self.control_mutex.lockUncancelable(self.io);
+        defer self.control_mutex.unlock(self.io);
+        self.on_resize = callback;
+    }
+
+    pub fn setOnCancel(self: *Context, callback: ?CancelHandler) void {
+        self.control_mutex.lockUncancelable(self.io);
+        defer self.control_mutex.unlock(self.io);
+        self.on_cancel = callback;
+    }
+
+    pub fn setSize(self: *Context, size: Resize) void {
+        self.control_mutex.lockUncancelable(self.io);
+        defer self.control_mutex.unlock(self.io);
+        self.latest_size = size;
+    }
+
+    pub fn latestResize(self: *Context) Resize {
+        self.control_mutex.lockUncancelable(self.io);
+        defer self.control_mutex.unlock(self.io);
+        return self.latest_size;
+    }
+
+    /// Store the latest size, then call the registered callback outside the lock. Called by the
+    /// binary control path; a v1 session never calls it.
+    pub fn invokeResize(self: *Context, size: Resize) void {
+        self.control_mutex.lockUncancelable(self.io);
+        self.latest_size = size;
+        const callback = self.on_resize;
+        self.control_mutex.unlock(self.io);
+        if (callback) |callback_fn| {
+            callback_fn(self, size.rows, size.cols, size.width_px, size.height_px);
+        }
+    }
+
+    pub fn invokeCancel(self: *Context) void {
+        self.control_mutex.lockUncancelable(self.io);
+        const callback = self.on_cancel;
+        self.control_mutex.unlock(self.io);
+        if (callback) |callback_fn| callback_fn(self);
+    }
 
     pub fn values(self: *const Context, name: []const u8) []const Value {
         return self.bindings.values(name);

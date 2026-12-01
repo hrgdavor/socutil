@@ -135,6 +135,7 @@ test {
     _ = @import("sockets.zig");
     _ = @import("registry.zig");
     _ = @import("serve.zig");
+    _ = @import("binary.zig");
     _ = @import("serve_test.zig");
     _ = @import("conformance_test.zig");
     _ = @import("http_config.zig");

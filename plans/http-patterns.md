@@ -1,8 +1,9 @@
 # HTTP patterns — Step 2
 
-**Status: implemented and released in 0.4.0.** The code is `src/http_config.zig` (strict config), `src/static.zig` (safe
+**Status: implemented.** The code is `src/http_config.zig` (strict config), `src/static.zig` (safe
 static resolution), and the static/relay paths in `src/server.zig`; unit tests live beside them and the config
-scenario is in `e2e.mjs`. This is the HTTP surface for the command-registry era: a configurable static
+scenario is in `e2e.mjs`. The `binary` socket protocol and its browser WebSocket path are the Step 3 Phase 2
+extension to this surface. This is the HTTP surface for the command-registry era: a configurable static
 front end and a byte relay to configured Unix sockets. It is not a method-call API; the browser may relay
 bytes, not invoke commands directly. The socket protocol is [TINY-PROTOCOL.md](../TINY-PROTOCOL.md); the
 registry is [REGISTRY.md](../REGISTRY.md).
@@ -14,7 +15,8 @@ registry is [REGISTRY.md](../REGISTRY.md).
 - A socket is addressed over HTTP by its **public name** in the existing query parameter:
   `/api/ws?name=<public>`, `/api/events?name=<public>`, `/api/input?id=<session>`, `/api/close?id=<session>`.
 - `raw` sockets are relayed byte-exactly. `socutil` sockets have the first status line stripped and surfaced as
-  status/errtext while stdout is relayed.
+  status/errtext while stdout is relayed. `binary` sockets relay the framed terminal traffic byte-exactly and are
+  WebSocket-only.
 - The UI stays the existing raw terminal plus socket list. A configured `/` static root replaces the embedded page;
   a custom page can use the same API.
 - No HTTP endpoint invokes a command. The browser can type command bytes into the relay, exactly as a terminal user
@@ -36,7 +38,15 @@ socket `path` values must be absolute.
   ],
   "sockets": [
     { "name": "db", "path": "/var/run/postgresql/.s.PGSQL.5432", "protocol": "raw" },
-    { "name": "fsmeta", "path": "/run/fsmeta.sock", "protocol": "socutil" }
+    { "name": "fsmeta", "path": "/run/fsmeta.sock", "protocol": "socutil" },
+    {
+      "name": "tui",
+      "path": "/run/app.sock",
+      "protocol": "binary",
+      "command": "app.tui",
+      "args": ["--plain"],
+      "cwd": "/work"
+    }
   ]
 }
 ```
@@ -49,7 +59,10 @@ socket `path` values must be absolute.
 | `static[].dir`       | yes      | directory on disk; relative to the config file, or absolute                      |
 | `sockets[].name`     | yes      | public selector: `[A-Za-z0-9._-]+`, unique, no `/` or `\`                        |
 | `sockets[].path`     | yes      | absolute Unix socket path; never accepted from a request                         |
-| `sockets[].protocol` | no       | `raw` (default) or `socutil`                                                     |
+| `sockets[].protocol` | no       | `raw` (default), `socutil`, or `binary`                                          |
+| `sockets[].command`  | binary   | non-empty command for the browser HELLO; rejected on raw/socutil                 |
+| `sockets[].args`     | no       | binary only: array of strings for the browser HELLO                              |
+| `sockets[].cwd`      | no       | binary only: absolute path for the browser HELLO; default `/`                    |
 
 - At most one `static` entry may use `/`; additional prefixes may overlap, and the longest matching prefix wins.
 - If no `static` entry uses `/`, the embedded UI remains at `/`; other static prefixes are still served.
@@ -69,7 +82,8 @@ socket `path` values must be absolute.
 ## 4. Socket list and relay
 
 `GET /api/sockets` lists configured sockets and scanned `--dir` sockets. Each entry keeps the existing UI shape
-(`name`, `file`, `dir`, `path`) and adds `protocol`.
+(`name`, `file`, `dir`, `path`) and adds `protocol`. A `binary` entry additionally carries `command`, `args` and
+`cwd` so the page can build its client HELLO; scanned sockets have no binary metadata.
 
 - A name resolves against configured sockets first, then scanned names. Duplicate names are a config error.
 - A request never supplies a path; only the public name is accepted.
@@ -77,6 +91,9 @@ socket `path` values must be absolute.
 - `socutil`: the server reads the first LF-terminated status line from the socket, parses it (`<exit> <errtext>` or
   bare `<errtext>` assumed 1), relays everything after the line, and surfaces the status/errtext on the SSE `exit`
   event or the WebSocket close reason. The status line is never rendered as terminal output.
+- `binary`: bytes are relayed unchanged, with no status-line parsing and no SSE exit event. The browser uses the
+  WebSocket tunnel only, sends a client HELLO built from the configured `command`/`args`/`cwd`, then exchanges
+  binary frames. `/api/events` and `/api/input` reject a binary socket.
 - The relay remains one session per connection; no method-aware HTTP endpoint exists.
 
 ## 5. Security
@@ -100,8 +117,9 @@ that wants schemas can relay `sys.help --json` itself, within the same relay-onl
   fail with a clear exit-2 message.
 - A `/` static root replaces the embedded UI; `/assets`-style prefixes serve their folders; traversal and symlink
   escape are rejected.
-- `/api/sockets` lists configured and scanned sockets with `protocol`.
-- `raw` sockets are byte-exact; `socutil` sockets hide the status line and surface status/errtext.
+- `/api/sockets` lists configured and scanned sockets with `protocol`, plus binary metadata.
+- `raw` sockets are byte-exact; `socutil` sockets hide the status line and surface status/errtext; `binary` sockets
+  relay frames and the page builds its HELLO from the configured metadata.
 - The existing HTTP e2e tests still pass unchanged when no config is given.
 - Config, static, relay and security behavior have tests; the browser smoke test remains opt-in.
 
@@ -111,4 +129,4 @@ that wants schemas can relay `sys.help --json` itself, within the same relay-onl
 - Per-socket URL mounts; the selector stays `?name=`.
 - Schema-driven UI or forms.
 - Java HTTP server.
-- TUI/control channel (Step 3).
+- A full ANSI terminal emulator; the binary browser path uses the existing text surface.

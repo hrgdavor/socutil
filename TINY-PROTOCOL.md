@@ -382,6 +382,9 @@ A request over a limit is an error response, not a truncated parse.
 - The Java client (`java/`, `hr.hrg.socutil`) is client-only, has no runtime dependencies, opens
   `SocketChannel.open(StandardProtocolFamily.UNIX)`, decodes the status line into
   `CallResult.status()`/`errorText()`, and exposes the signal behind a negative status.
+- The same socket also accepts the binary terminal protocol when the first byte is `0x01` (`HELLO`), while `{` keeps
+  the JSON v1 path above unchanged. It carries HELLO/STDIN/STDOUT/RESIZE/CANCEL/EXIT frames for `socutil-tui` and the
+  browser TUI; see [control-tui.md](plans/control-tui.md). A pure JSON client never sends that first byte.
 
 ## 13. Decisions and open questions
 

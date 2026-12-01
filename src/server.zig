@@ -387,6 +387,17 @@ fn handleSockets(app: *App, req: *http.Server.Request) !void {
         try writeJsonString(w, entry.path);
         try w.writeAll(",\"protocol\":");
         try writeJsonString(w, @tagName(entry.protocol));
+        if (entry.protocol == .binary) {
+            try w.writeAll(",\"command\":");
+            try writeJsonString(w, entry.command orelse "");
+            try w.writeAll(",\"args\":[");
+            for (entry.args, 0..) |arg, i| {
+                if (i != 0) try w.writeByte(',');
+                try writeJsonString(w, arg);
+            }
+            try w.writeAll("],\"cwd\":");
+            try writeJsonString(w, entry.cwd);
+        }
         try w.writeByte('}');
     }
     for (scan.entries.items) |entry| {
@@ -430,6 +441,9 @@ fn handleEvents(app: *App, req: *http.Server.Request, query: []const u8) !void {
 
     const selected = selectSocket(app, name, &scan) orelse
         return respondError(req, .not_found, "socket not found");
+    if (selected.protocol == .binary) {
+        return respondError(req, .bad_request, "binary sockets require /api/ws");
+    }
     const socket_path = selected.path;
 
     const session = createSession(app, id, socket_path, selected.protocol) catch |err| {
@@ -947,6 +961,9 @@ fn handleInput(app: *App, req: *http.Server.Request, query: []const u8) !void {
 
     const session = acquireSession(app, id) orelse return respondError(req, .not_found, "unknown session");
     defer session.release();
+    if (session.protocol == .binary) {
+        return respondError(req, .bad_request, "binary sockets require /api/ws");
+    }
 
     var reader_buf: [1024]u8 = undefined;
     const body_reader = req.readerExpectContinue(&reader_buf) catch {
