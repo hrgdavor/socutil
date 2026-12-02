@@ -178,8 +178,15 @@ socutil-tui /tmp/socutil-dev.sock <command> [args...]   # or set TUI_SOCKET
 ```
 
 It sends the client HELLO, relays terminal bytes, turns Ctrl-C into CANCEL, forwards SIGWINCH as
-RESIZE, and restores the terminal on every exit path. It owns no screen or redraw logic: the daemon
-command owns the TUI. `socutil-tui --version` prints `socutil-tui 0.5.0`.
+RESIZE, and restores the terminal on every exit path. It is intentionally a **dumb transport bridge**,
+not a terminal emulator: it does not enter/leave the alternate screen, clear scrollback, position the
+cursor, interpret ANSI, or implement line editing. The daemon command owns the screen and sends those
+sequences itself.
+
+That is deliberate. The daemon's TUI code must be reusable and testable in its own TUI/test harness;
+**testing a daemon command does not require `socutil-tui`**. The bridge exists to prove the socket and
+terminal integration, not to be a dependency of the command. The same command also works through the
+Java bridge and `/xterm`. `socutil-tui --version` prints `socutil-tui 0.5.0`.
 
 The browser equivalent is `/xterm` (linked from the classic page). It uses the vendored xterm.js +
 fit addon and JSX6 assets, lists only `protocol:"binary"` sockets, sends the same binary HELLO, and
@@ -205,10 +212,10 @@ Every call opens its own connection because v1 is one call per connection. The H
 was: a raw relay over sockets selected by name; no HTTP endpoint invokes commands in this step.
 
 A separate Java TUI bridge lives in [`java-tui/`](java-tui/) (`hr.hrg.socutil.tui`). It is a standalone
-Maven module using JLine 3 and does not add a dependency to the core client. It puts the terminal in raw
-mode, speaks the binary frames directly, relays STDIN/STDOUT, sends RESIZE on `SIGWINCH`, turns Ctrl-C into
-CANCEL, and restores the terminal; it owns no screen or redraw logic. Tests need only a fake `AF_UNIX`
-server, not a TTY:
+Maven module using JLine 3 and does not add a dependency to the core client. It is the same dumb
+transport contract: raw mode, binary frames, STDIN/STDOUT, RESIZE, Ctrl-C → CANCEL, terminal restore,
+and no screen/redraw logic. The command stays testable without this module. Tests need only a fake
+`AF_UNIX` server, not a TTY:
 
 ```sh
 mvn -o -B -f java-tui/pom.xml test

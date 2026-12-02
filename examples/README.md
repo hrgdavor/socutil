@@ -30,6 +30,11 @@ The daemon binds `/tmp/socutil-xterm-demo.sock`, waits for a binary client, draw
 exit, so redraws do not grow the scrollback. `socutil-tui` deliberately does not own the screen; a TUI command must
 do this itself.
 
+That separation is intentional. `socutil-tui` is a transport bridge, not terminal magic: it only does raw mode,
+byte relay, resize and Ctrl-C/CANCEL. The daemon command owns the alternate screen, cursor, colors and redraw
+policy, so the same command can run in its own TUI test harness without `socutil-tui`. Testing the command does not
+require the bridge; the bridge is for integration testing.
+
 ## Terminal 2 — HTTP front end
 
 ```sh

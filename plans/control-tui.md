@@ -130,6 +130,30 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 
 ## 6. Bridges
 
+### The bridge contract — intentionally no terminal magic
+
+All three clients (`socutil-tui`, the Java TUI, and `/xterm`) are **transport adapters**, not terminal emulators.
+They put the local terminal in raw mode, move bytes and control events in both directions, and restore termios/cursor
+on exit. They deliberately do **not**:
+
+- enter or leave the alternate screen,
+- clear the screen or scrollback,
+- position the cursor, change colors, or interpret ANSI output,
+- implement line editing, key bindings beyond Ctrl-C, or redraw policy.
+
+The daemon command owns all of that and sends the escape sequences it wants. This is intentional: the same command
+code must work through `socutil-tui`, the Java bridge, the browser xterm surface, or the daemon's own TUI test
+harness without a branch. A bridge is an integration adapter, not a dependency of the command.
+
+Consequences:
+
+- A daemon TUI can be tested by running the command in its own TUI/test harness; **testing the command does not
+  require `socutil-tui`**. The bridge is used to prove the socket/terminal integration, not the command's screen.
+- The command must enter the alternate screen itself when it wants scrollback-free redraws (`?1049h`/`?1049l`);
+  `CSI 2J` alone clears only the visible screen.
+- No bridge may grow command-specific screen logic just because one frontend needs it. The frontend provides bytes,
+  resize and cancel; the command owns the screen.
+
 ### `socutil-tui` (Zig)
 
 - New thin executable, separate from `tiny` (which stays v1 and single-purpose).
@@ -140,7 +164,7 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
   - `Ctrl-C` → `CANCEL` (not a raw byte),
   - `EXIT` → restore the terminal and exit with the status (negative → 128 + signal).
 - It owns no alternate screen, cursor or redraw logic; the daemon command does. It must restore termios and the cursor
-  on every exit path.
+  on every exit path. The command must not depend on `socutil-tui`; its own TUI tests run without the bridge.
 - A second Ctrl-C after cancel closes the connection immediately.
 
 ### Java TUI
@@ -148,7 +172,8 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 - Separate `java-tui` Maven module; the core `hr.hrg.socutil` stays dependency-free.
 - Uses JLine for raw terminal mode and terminal size; speaks the same binary frames through its own small binary
   client, so the module is standalone.
-- Same behavior as the Zig bridge: relay bytes, send resize, Ctrl-C → cancel, restore terminal.
+- Same bridge contract as the Zig client: relay bytes, send resize, Ctrl-C → cancel, restore terminal; no screen
+  logic. The daemon command remains testable without this module.
 
 ### Browser
 

@@ -146,3 +146,8 @@ STDOUT/exit display, RESIZE on window resize, CANCEL, and that no text control f
 checks raw mode, echo, SIGWINCH -> RESIZE, Ctrl-C -> CANCEL/130 and termios restoration. The binary
 protocol itself is covered by `zig build test` (`src/binary.zig` and the binary tests in
 `src/serve_test.zig`).
+
+The bridge is intentionally not required to test a daemon command. The command should have its own TUI/test
+harness so screen logic, alternate-screen entry/exit, redraw and key handling are tested without
+`socutil-tui`; the bridge is an integration adapter for raw mode, byte relay, resize and Ctrl-C/CANCEL.
+It owns no screen or ANSI policy.

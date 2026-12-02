@@ -7,6 +7,10 @@
 //! RESIZE, turns Ctrl-C into CANCEL, and restores the terminal on every exit path.
 //!
 //! Linux-only; the daemon command owns the screen. See plans/control-tui.md.
+//!
+//! This is a transport bridge, not terminal magic. The daemon command owns the screen, escape
+//! sequences and redraw policy, so the same command can be tested in its own TUI harness without
+//! this executable. The bridge exists to prove the socket/terminal integration.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -81,6 +85,9 @@ fn usage() void {
         \\
         \\  -h, --help       this text
         \\  -V, --version    print the version
+        \\
+        \\This is a transport bridge only; the daemon command owns the screen (alternate
+        \\screen, cursor, colors, redraw). The command is testable without this executable.
         \\
     );
 }
