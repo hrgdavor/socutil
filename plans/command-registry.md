@@ -1,8 +1,9 @@
 # Plan: command registry — next steps
 
-**Status: Steps 1–3 complete; released as 0.5.0.** The full Step 1 decision and implementation record —
-Q1–Q18, the v1 registry, the status-line response, the Zig server, `tiny`, the Java client and the conformance fixture
-— is archived in [archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
+**Status: Steps 1–3 complete; 0.5.0 shipped the control/TUI protocol and 0.6.0 adds the `/xterm` demo.** The full
+Step 1 decision and implementation record — Q1–Q18, the v1 registry, the status-line response, the Zig server,
+`tiny`, the Java client and the conformance fixture — is archived in
+[archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
 implementation are in [http-patterns.md](http-patterns.md). Step 3 is specified and implemented in
 [control-tui.md](control-tui.md). This document is the active plan for the remaining backlog.
 
@@ -105,8 +106,8 @@ stabilizing.
 | ------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------- |
 | Cooperative kill-on-disconnect | Accepted limitation for handlers that neither read nor write           | A watcher/process-cancel design if it becomes painful |
 | Java client timeouts           | Not implemented                                                        | Add per-call timeout when a caller needs it           |
-| Maven publication              | `hr.hrg.socutil:0.5.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
-| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.5.0        |
+| Maven publication              | `hr.hrg.socutil:0.6.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
+| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.6.0        |
 | Java wire-case parity          | Java runs the 16 call vectors; 14 wire cases are Zig-only              | Optional Java-against-Zig-fixture integration         |
 | Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |

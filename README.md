@@ -81,7 +81,7 @@ socutil                              # scan the platform defaults, listen on 127
 socutil --port 0 /run /tmp           # any free port; names derive from the basenames
 socutil --dir db=/var/run --port 9000 # the sockets are named db.<file-name>
 socutil --config ./socutil.json      # configured sockets and static roots
-socutil --version                    # socutil 0.5.0
+socutil --version                    # socutil 0.6.0
 ```
 
 The other core Zig binaries report their own versions: `socutil-cli --version`, `socutil-fixture --version`,
@@ -186,7 +186,7 @@ sequences itself.
 That is deliberate. The daemon's TUI code must be reusable and testable in its own TUI/test harness;
 **testing a daemon command does not require `socutil-tui`**. The bridge exists to prove the socket and
 terminal integration, not to be a dependency of the command. The same command also works through the
-Java bridge and `/xterm`. `socutil-tui --version` prints `socutil-tui 0.5.0`.
+Java bridge and `/xterm`. `socutil-tui --version` prints `socutil-tui 0.6.0`.
 
 The browser equivalent is `/xterm` (linked from the classic page). It uses the vendored xterm.js +
 fit addon and JSX6 assets, lists only `protocol:"binary"` sockets, sends the same binary HELLO, and
@@ -226,7 +226,7 @@ java --enable-native-access=ALL-UNNAMED \
   hr.hrg.socutil.tui.Main --socket /tmp/socutil-dev.sock <command> [args...]
 ```
 
-The Java bridge reports `socutil-tui 0.5.0`; use `--enable-native-access=ALL-UNNAMED` for the JLine FFM
+The Java bridge reports `socutil-tui 0.6.0`; use `--enable-native-access=ALL-UNNAMED` for the JLine FFM
 provider. (`java-tui/` is not part of the core `java/` artifact.)
 
 The shared conformance fixture is a separate test-only executable, `socutil-fixture`, built from

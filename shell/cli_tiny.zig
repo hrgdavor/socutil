@@ -51,7 +51,7 @@ const SockaddrUn = extern struct {
 
 const chunk = 1 << 14;
 /// Kept in sync with `src/version.zig`; tiny is a standalone source file.
-const tiny_version = "0.5.0";
+const tiny_version = "0.6.0";
 
 /// TINY-PROTOCOL.md § 9. The preamble is rejected before connecting if it would exceed this.
 const max_preamble = 1 << 20;

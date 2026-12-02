@@ -4,4 +4,4 @@
 //!
 //! `tiny` is a standalone source file, so it carries the same value in `shell/cli_tiny.zig`.
 
-pub const socutil = "0.5.0";
+pub const socutil = "0.6.0";

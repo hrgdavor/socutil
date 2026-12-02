@@ -24,7 +24,7 @@ import org.jline.terminal.TerminalBuilder;
  * but no screen, alternate buffer, cursor addressing or redraw logic; the daemon command owns the TUI.
  */
 public final class Main {
-    private static final String VERSION = "0.5.0";
+    private static final String VERSION = "0.6.0";
     private static final int STDIN_CHUNK = 8192;
 
     private Main() {

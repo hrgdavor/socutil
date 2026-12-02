@@ -1,8 +1,9 @@
 # Control/TUI — Step 3
 
-**Status: implemented and released in 0.5.0.** This is the binary, in-band control protocol for terminal commands, the
-thin terminal bridges, and the HTTP/WebSocket path. JSON v1 is unchanged and `tiny` stays v1. The binary protocol is
-detected from the first byte, shares the same socket, and is developed in place as v1 while it stabilizes.
+**Status: implemented. The control protocol shipped in 0.5.0; the `/xterm` demo in 0.6.0.** This is the binary,
+in-band control protocol for terminal commands, the thin terminal bridges, and the HTTP/WebSocket path. JSON v1 is
+unchanged and `tiny` stays v1. The binary protocol is detected from the first byte, shares the same socket, and is
+developed in place as v1 while it stabilizes.
 
 ## 1. Scope
 

@@ -23,7 +23,7 @@ const STDIN: i32 = 0;
 const STDOUT: i32 = 1;
 const STDERR_FILENO: i32 = 2;
 
-const version = "0.5.0";
+const version = "0.6.0";
 const max_hello = 1 << 20;
 const max_frame = 16 << 20;
 const chunk = 1 << 14;
