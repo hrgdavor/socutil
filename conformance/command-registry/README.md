@@ -137,8 +137,14 @@ mvn -o -f java/pom.xml test
 then `conformance/...` from the repo root. For each call case it starts a `FakeDaemon` that returns
 the expected status line and stdout, calls the client with the vector's `args` or `params`, and
 compares the status, `errorText`, captured stdout, and the encoded request (command, args/params,
-cwd, stdin, and `env` when present). `fixture-v1.json` is parsed as a `Schema`. Wire cases are
-skipped by design; the Zig runner covers them.
+cwd, stdin, and `env` when present). `fixture-v1.json` is parsed as a `Schema`.
+
+`WireConformanceTest` runs the `kind:"wire"` vectors against a real `socutil-fixture` daemon over a
+raw `AF_UNIX` socket, so malformed bytes are not forced through `SocutilClient`. It looks for
+`$SOCUTIL_FIXTURE`, then `zig-out/bin/socutil-fixture[.exe]` under the current directory or its
+parent. If the fixture is absent the test is skipped with a clear message; CI builds it before the
+Java job. `WireValidationTest` covers the client-validatable rules (command grammar, exactly one
+shape, NUL/invalid UTF-8, cwd absolute, limits, and env names) when no fixture is available.
 
 ### An external implementation
 
@@ -161,5 +167,6 @@ when the specification changes, and then the text in TINY-PROTOCOL.md / REGISTRY
 The vectors cover the command-registry behaviour that is portable across implementations: request
 shapes, both binders, statuses, stdout, stdin, `cwd`, `env`, the introspection envelope, framing and
 rejections. Peer-uid/permission checks are platform integration tests and are not JSON vectors.
-Fuzzing is a separate target. A new protocol version gets a new `vectors-vN.json`; additive fixture
-commands are a fixture change, not a new wire version.
+Fuzzing lives in `src/fuzz_test.zig` as deterministic seeded parser/frame properties, not in the JSON
+vectors. A new protocol version gets a new `vectors-vN.json`; additive fixture commands are a fixture
+change, not a new wire version.

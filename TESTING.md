@@ -62,6 +62,9 @@ refusal, HEAD/405, configured+scanned `/api/sockets` order and `protocol`, raw b
 - unit tests in `src/registry.zig` and `src/serve.zig` — name grammar, descriptor validation, both
   binders sharing defaults and errors, request-envelope parsing (exactly one shape, duplicate keys,
   limits, UTF-8/NUL), `sys.help` modes and the status-line codec;
+- deterministic fuzz/property tests in `src/fuzz_test.zig`: seeded random inputs up to the 1 MiB
+  preamble boundary against `parseRequest`/`parseHello`, and random/truncated/oversized frame headers
+  and payloads. Fixed seeds and arenas keep them bounded; no external fuzzer, network or threads;
 - an end-to-end suite in `src/serve_test.zig` over a real `AF_UNIX` listener with a **test-only
   registry** (`args`, `echo`, `status`, `signal`, `empty`, `stream`, `sys.help`): args/params
   equivalence, positive/negative/empty statuses, stdin bytes preserved after the request line,
@@ -85,9 +88,9 @@ implementation:
   a missing file fails clearly rather than skipping.
 - `java/src/test/java/hr/hrg/socutil/ConformanceTest.java` reads the same vectors and runs the `call`
   cases against a fresh `FakeDaemon` per case, checking the encoded request (command, args or params,
-  cwd, stdin, env), status and stdout; it parses `fixture-v1.json` as a `Schema`. The server-side
-  `wire` cases are Zig-only by design. Surefire runs in `java/`, so the runner resolves
-  `../conformance/...` first.
+  cwd, stdin, env), status and stdout; it parses `fixture-v1.json` as a `Schema`.
+  `WireConformanceTest` runs the `wire` cases against the real fixture, and skips cleanly when it is
+  absent. Surefire runs in `java/`, so the runner resolves `../conformance/...` first.
 
 `conformance/command-registry/README.md` documents the fixture, the vector format and how an
 external implementation can run the same cases.
@@ -98,11 +101,14 @@ The Java client has its own Maven module and test suite:
 JAVA_HOME="C:\Program Files\Java\jdk-25" mvn -o -f java/pom.xml test
 ```
 
-It runs JUnit against an in-process fake `AF_UNIX` server, so no Zig binary is needed: request
-encoding for both shapes, the status line (0, positive, `-signal`, empty response, bare errtext,
-no-LF line), `sys.help --json` schema parsing, `errorText`, stdin/stdout relay, the error cases, and
-the shared conformance `call` cases (`ConformanceTest`). CI runs the same command under JDK 25 in a
-separate job.
+It runs JUnit against an in-process fake `AF_UNIX` server, so no Zig binary is needed for the normal
+tests: request encoding for both shapes, the status line (0, positive, `-signal`, empty response,
+bare errtext, no-LF line), `sys.help --json` schema parsing, `errorText`, stdin/stdout relay, the
+error cases, and the shared conformance `call` cases (`ConformanceTest`). `WireValidationTest` covers
+the client-validatable wire rules independently of the fixture. When `zig-out/bin/socutil-fixture`
+(or `$SOCUTIL_FIXTURE`) is present, `WireConformanceTest` starts it on a temporary socket and runs all
+`kind:"wire"` vectors over a raw `AF_UNIX` socket; otherwise that test skips with a clear message. CI
+installs Zig, builds the fixture, and then runs the same Maven command under JDK 25.
 
 The standalone Java TUI bridge is a second module:
 

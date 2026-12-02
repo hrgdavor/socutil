@@ -39,6 +39,14 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # The Java wire runner starts the real fixture daemon.
+      - uses: mlugg/setup-zig@v2 # v2
+        with:
+          version: 0.17.0
+
+      - name: Build fixture
+        run: zig build
+
       # Local runs use `-o` (the sandbox can read the user repository but not write it). A fresh
       # CI runner has no populated ~/.m2, so the online form is used here.
       - name: Java client tests

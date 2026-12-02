@@ -57,20 +57,20 @@ consumption.
 
 ## 4. Backlog / known gaps
 
-| Item                           | State                                                                  | Next action                                           |
-| ------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------- |
-| Cooperative kill-on-disconnect | Accepted limitation for handlers that neither read nor write           | A watcher/process-cancel design if it becomes painful |
-| Java client timeouts           | Not implemented                                                        | Add per-call timeout when a caller needs it           |
-| Maven publication              | `hr.hrg.socutil:0.6.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure         |
-| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.6.0        |
-| Java wire-case parity          | Java runs the 16 call vectors; 14 wire cases are Zig-only              | Optional Java-against-Zig-fixture integration         |
-| Fuzzing                        | Not implemented                                                        | Separate target for preamble, status line and frames  |
-| Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
-| CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
+| Item                           | State                                                                  | Next action                                                |
+| ------------------------------ | ---------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Cooperative kill-on-disconnect | Accepted limitation for handlers that neither read nor write           | A watcher/process-cancel design if it becomes painful      |
+| Java client timeouts           | Not implemented                                                        | Add per-call timeout when a caller needs it                |
+| Maven publication              | `hr.hrg.socutil:0.6.0` builds from `java/` but is not on Maven Central | Add distribution config and release procedure              |
+| fs-meta socutil pin            | fs-meta pins v0.1.1                                                    | Bump and build if fs-meta should consume 0.6.0             |
+| Java wire-case parity          | Done: `WireConformanceTest` runs the 14 wire vectors against the Zig fixture; `WireValidationTest` covers client-validatable rules | Keep CI building the fixture; the runner skips when absent |
+| Fuzzing                        | Done: deterministic `src/fuzz_test.zig` parser/frame properties        | Extend only when a new parser/frame edge appears           |
+| Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments                  |
+| CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                                |
 
 ## 5. Next-step review
 
-1. **Hardening first:** Java wire-case parity and fuzzing give the most confidence without changing the protocol.
+1. **Hardening (done):** Java wire-case parity and deterministic parser/frame fuzzing are in place.
 2. **Consumption:** publish the Java artifact or bump fs-meta's pin only when that consumer is ready.
 3. **Ergonomics:** Java timeouts and better cooperative cancellation only when a user hits the limitation.
 4. **CI:** cache Maven, pin `setup-java` to a SHA, and keep the Java TUI job.

@@ -140,4 +140,5 @@ test {
     _ = @import("conformance_test.zig");
     _ = @import("http_config.zig");
     _ = @import("static.zig");
+    _ = @import("fuzz_test.zig");
 }
