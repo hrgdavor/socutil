@@ -10,6 +10,8 @@ const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
 
+pub const protocol_version: u8 = 1;
+pub const header_len: usize = 6;
 pub const max_payload: usize = 16 << 20;
 pub const max_hello_payload: usize = 1 << 20;
 
@@ -47,7 +49,7 @@ pub const Size = struct {
 };
 
 pub fn readHeader(reader: *Io.Reader) ReadError!Header {
-    var bytes: [6]u8 = undefined;
+    var bytes: [header_len]u8 = undefined;
     reader.readSliceAll(&bytes) catch |err| switch (err) {
         error.EndOfStream => return error.EndOfStream,
         else => return error.ReadFailed,
@@ -77,7 +79,7 @@ pub fn readPayload(
 
 pub fn writeFrame(writer: *Io.Writer, kind: u8, payload: []const u8) !void {
     if (payload.len > max_payload) return error.PayloadTooLarge;
-    var header: [6]u8 = undefined;
+    var header: [header_len]u8 = undefined;
     header[0] = kind;
     header[1] = 0;
     std.mem.writeInt(u32, header[2..6], @intCast(payload.len), .little);
@@ -97,7 +99,7 @@ pub fn writeJsonString(writer: *Io.Writer, text: []const u8) !void {
 }
 
 pub fn writeHello(writer: *Io.Writer, session: []const u8, size: Size) !void {
-    try writer.writeAll("{\"v\":1,\"session\":");
+    try writer.print("{{\"v\":{d},\"session\":", .{protocol_version});
     try writeJsonString(writer, session);
     try writer.print(
         ",\"rows\":{d},\"cols\":{d},\"width_px\":{d},\"height_px\":{d}}}",

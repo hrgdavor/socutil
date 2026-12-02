@@ -1,0 +1,5 @@
+# Keep the vendored browser assets byte-stable: their SHA-256 pins live in src/stability_test.zig.
+src/ui/vendor/*.mjs text eol=lf
+src/ui/vendor/*.css text eol=lf
+src/ui/vendor/*.md text eol=lf
+src/ui/vendor/LICENSE.* text eol=lf

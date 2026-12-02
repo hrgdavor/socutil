@@ -53,6 +53,7 @@ consumption.
   loopback-only.
 - **Step 3** — binary frame protocol, resize/cancel, `socutil-tui`, Java JLine TUI, browser binary WebSocket mode,
   `/xterm` xterm.js/JSX6 demo, runnable examples, dumb-bridge contract.
+- **Stability pins** — JSON/binary/HTTP invariants and the vendored xterm/JSX6 bytes have guard tests.
 - Released as 0.6.0; the release archives include `socutil`, `socutil-cli`, `socutil-tui`, `tiny` and docs.
 
 ## 4. Backlog / known gaps
@@ -75,7 +76,8 @@ consumption.
 3. **Ergonomics:** Java timeouts and better cooperative cancellation only when a user hits the limitation.
 4. **CI:** cache Maven, pin `setup-java` to a SHA, and keep the Java TUI job.
 5. **Windows:** cross-user deployments need a fronting proxy; the local same-uid rule is unchanged.
-6. Keep JSON v1, the binary frame layout, the HTTP relay-only boundary and the vendored xterm/JSX6 pins stable.
+6. **Stability (done):** protocol/frame/HTTP/vendor invariants are pinned in
+   [stability.md](stability.md) and `src/stability_test.zig`; keep them stable.
 
 ## 6. References
 
@@ -83,6 +85,7 @@ consumption.
 - [archive/steps-2-3.md](archive/steps-2-3.md) — Steps 2 and 3 history.
 - [http-patterns.md](http-patterns.md) — HTTP config, static roots, relay and security.
 - [control-tui.md](control-tui.md) — binary control/TUI protocol, bridges and bridge contract.
+- [stability.md](stability.md) — pinned JSON/binary/HTTP/vendor invariants and verification.
 - [TINY-PROTOCOL.md](../TINY-PROTOCOL.md) — request, status line, limits, security, versioning.
 - [REGISTRY.md](../REGISTRY.md) — descriptors, binders, `sys.help`.
 - [conformance/command-registry/README.md](../conformance/command-registry/README.md) — fixture, vectors, external

@@ -562,6 +562,12 @@ try {
   }
 
   {
+    const response = await get("/api/call");
+    assertStatus(response, 404, "GET /api/call");
+    console.log("ok no method-invocation endpoint");
+  }
+
+  {
     const response = await get("/does-not-exist");
     assertStatus(response, 404, "GET /does-not-exist");
     console.log("ok unknown asset is 404");

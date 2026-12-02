@@ -65,6 +65,8 @@ refusal, HEAD/405, configured+scanned `/api/sockets` order and `protocol`, raw b
 - deterministic fuzz/property tests in `src/fuzz_test.zig`: seeded random inputs up to the 1 MiB
   preamble boundary against `parseRequest`/`parseHello`, and random/truncated/oversized frame headers
   and payloads. Fixed seeds and arenas keep them bounded; no external fuzzer, network or threads;
+- stability pins in `src/stability_test.zig`: JSON/binary protocol versions, frame type IDs and limits,
+  HTTP protocol names/loopback rule, and SHA-256 hashes of the vendored xterm.js/JSX6 assets;
 - an end-to-end suite in `src/serve_test.zig` over a real `AF_UNIX` listener with a **test-only
   registry** (`args`, `echo`, `status`, `signal`, `empty`, `stream`, `sys.help`): args/params
   equivalence, positive/negative/empty statuses, stdin bytes preserved after the request line,
