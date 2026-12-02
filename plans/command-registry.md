@@ -1,31 +1,35 @@
 # Plan: command registry — next steps
 
-**Status: Steps 1–3 complete; 0.5.0 shipped the control/TUI protocol and 0.6.0 adds the `/xterm` demo.** The full
-Step 1 decision and implementation record — Q1–Q18, the v1 registry, the status-line response, the Zig server,
-`tiny`, the Java client and the conformance fixture — is archived in
-[archive/command-registry-step1.md](archive/command-registry-step1.md). The Step 2 HTTP decisions and
-implementation are in [http-patterns.md](http-patterns.md). Step 3 is specified and implemented in
-[control-tui.md](control-tui.md). This document is the active plan for the remaining backlog.
+**Status: all planned steps complete; latest release 0.6.0.** The historical decision and implementation records are
+archived:
+
+- [archive/command-registry-step1.md](archive/command-registry-step1.md) — Q1–Q18, v1 registry, status line, Java
+  client and conformance fixture.
+- [archive/steps-2-3.md](archive/steps-2-3.md) — HTTP patterns and the binary control/TUI step.
+
+The full reference specs remain [http-patterns.md](http-patterns.md) and [control-tui.md](control-tui.md). This
+document is the active plan for the remaining backlog and the next-step review.
 
 ## 1. Current state
 
-- v1 protocol: one JSON request line + raw stdin; one `<exit> <errtext>` (or bare `<errtext>`) status line + raw
-  stdout. See [TINY-PROTOCOL.md](../TINY-PROTOCOL.md).
-- The command registry, descriptor schema, both binders and `sys.help` are in
-  [REGISTRY.md](../REGISTRY.md), `src/registry.zig` and `src/serve.zig`.
-- `socutil serve` is the development daemon (`echo`, `status`, `sys.help`); real daemons build their own registry.
-- `tiny` parses the status line, writes `errtext` to stderr, exits with the daemon status.
-- `hr.hrg.socutil` (Java 25) is client-only; no HTTP and no server.
+- v1 JSON protocol: one request line + raw stdin; one status line + raw stdout. See
+  [TINY-PROTOCOL.md](../TINY-PROTOCOL.md).
+- The command registry, descriptors, both binders and `sys.help` are in [REGISTRY.md](../REGISTRY.md),
+  `src/registry.zig` and `src/serve.zig`.
+- `socutil serve` is the development daemon; real daemons build their own registry.
+- `tiny` is the small v1 argv client; `socutil-tui` is the Linux binary-protocol bridge.
+- `hr.hrg.socutil` is the Java 25 client; `java-tui/` is the separate JLine bridge.
+- The HTTP front end is a relay-only server: JSON config, static roots, configured or scanned sockets, and
+  raw/socutil/binary socket modes. No `/api/call` endpoint.
+- The classic page and the `/xterm` xterm.js/JSX6 page cover the text and ANSI browser surfaces.
+- Runnable terminal examples live in [`examples/`](../examples/).
 - `socutil-fixture` and the shared vectors live in
   [conformance/command-registry/](../conformance/command-registry/).
-- The HTTP front end is a **relay**, not a method API: optional JSON config, configured or scanned sockets, static
-  roots, and raw/socutil status-line handling. No `/api/call` endpoint exists.
 
-All three planned steps are complete. Remaining work is the backlog below; no protocol decision is open.
+No protocol decision is open. There is no planned feature step left; the remaining work is hardening and
+consumption.
 
 ## 2. Invariants to keep
-
-These are settled; Step 2/3 must not regress them.
 
 - **Names:** dot-separated command names, no paths; no dot = daemon default namespace; `sys` reserved; no aliases in
   the spec; hidden/experimental inclusion is the daemon's choice.
@@ -34,73 +38,24 @@ These are settled; Step 2/3 must not regress them.
 - **Response:** one status line, then raw stdout. `0` success, positive exit, negative `-signal`. Bare `<errtext>` is
   assumed exit 1. Empty response is exit 1. No separate stderr stream; `errtext` is the diagnostic slot.
 - **`tiny`:** argv-only, frame-free; writes `errtext` to stderr; no explicit cancel and no maximum lifetime; closing
-  the connection is the only stop. Kill-on-disconnect is cooperative (a handler that neither reads nor writes can only
-  stop when it returns). The binary TUI protocol adds cooperative cancel; JSON v1 and `tiny` stay close-only.
+  the connection is the only stop. Kill-on-disconnect is cooperative.
+- **Binary TUI:** first-byte framing (`{` = JSON v1, `0x01` = HELLO); cooperative cancel; the bridge is a dumb
+  transport and the daemon command owns alternate screen, cursor, ANSI and redraw.
+- **HTTP:** relay only, loopback listener, no method-invocation endpoint; raw/socutil/binary modes as documented.
 - **Authorization:** same-uid only on POSIX, owner-only socket; Windows ACL gap documented. `mutating`/`privileged` are
   informational, not gates.
 - **Versioning:** v1 in place, no v2; additive optional fields only.
-- **`sys.help`:** optional for a daemon; `--json`, `--names`, `--info`, default `--info`.
 
-## 3. Step 2 — HTTP patterns (implemented)
+## 3. Completed
 
-The decisions are recorded in [http-patterns.md](http-patterns.md) and released in 0.4.0. The UI remains the raw
-terminal plus socket list; a configurable static root can replace the embedded page.
+- **Step 1** — v1 registry, status-line protocol, Zig server, `tiny`, Java client, conformance fixture.
+- **Step 2** — JSON config, configured/scanned sockets, static roots, safe static serving, raw/socutil relay modes,
+  loopback-only.
+- **Step 3** — binary frame protocol, resize/cancel, `socutil-tui`, Java JLine TUI, browser binary WebSocket mode,
+  `/xterm` xterm.js/JSX6 demo, runnable examples, dumb-bridge contract.
+- Released as 0.6.0; the release archives include `socutil`, `socutil-cli`, `socutil-tui`, `tiny` and docs.
 
-### Decided
-
-- **Config.** JSON file via `socutil --config <path>`; CLI `--listen`/`--port` override, CLI `--dir` adds scanned
-  sockets. Unknown keys are rejected.
-- **Sockets.** Config entries are `{name, path, protocol}`: an absolute socket path and a public name. Requests use only
-  the public name, never the path.
-- **URL shape.** Query parameter only: `/api/ws?name=<public>`, `/api/events?name=<public>`, plus the existing input
-  and close endpoints. No per-socket URL mounts.
-- **Static.** One `/` root plus additional URL-prefix-to-folder mounts. A configured `/` replaces the embedded UI;
-  without one the embedded UI stays. Longest prefix wins; `/api` is reserved.
-- **Socket mode.** `raw` default; `socutil` opt-in. `raw` is byte-exact; `socutil` strips the status line and surfaces
-  status/errtext.
-- **Exposure.** Relay only, loopback listener, no HTTP method invocation. No auth in this step.
-- **UI.** Raw terminal + configured/scanned socket list; no schema-driven forms.
-- **Schema cache.** Not used by the raw UI. “Cache until manual refresh” applies if a schema-aware UI is added later.
-
-### Delivered
-
-- Config parser and validation, static serving with traversal/symlink protection, `/api/sockets` including configured
-  sockets and `protocol`, raw/socutil relay handling, loopback-only enforcement, CLI/config precedence.
-- Tests for config errors, static roots and traversal, socket listing, raw byte-exactness, socutil status-line
-  stripping, and the no-config regression path.
-- No `/api/call` or any method-invocation endpoint.
-
-### Non-goals
-
-- No per-socket URL mounts; the selector stays `?name=`.
-- No schema-driven UI or forms.
-- No Java HTTP server, now or in the core.
-- No change to the v1 socket protocol.
-
-## 4. Step 3 — control/TUI (implemented)
-
-The full protocol is in [control-tui.md](control-tui.md), released in 0.5.0. The shape:
-
-- **Binary in-band frames, detected by the first byte.** A JSON v1 request starts with `{` (0x7B); a binary session
-  starts with `HELLO` (0x01). No JSON preamble in binary mode.
-- **Frame:** type `u8`, flags `u8`, payload length `u32 LE`, then payload. Types: `HELLO`, `STDIN`, `STDOUT`,
-  `RESIZE`, `CANCEL`, `EXIT`, reserved `CONTROL`.
-- **Hello:** client `HELLO` carries the request (`command`, exactly one of `args`/`params`, `cwd`, `env`, initial
-  rows/cols/pixels); server `HELLO` carries the daemon-assigned `session` and initial size. Client hello → server
-  hello → frames.
-- **Resize:** rows, columns and pixel width/height; optional handler callback.
-- **Cancel:** cooperative; handler observes cancellation and returns; server sends `EXIT` with status 130, then
-  closes. Closing the connection remains the hard stop.
-- **Bridges:** `socutil-tui` (new Zig executable, raw terminal + resize + cancel, no screen logic), a Java JLine TUI
-  module, the classic browser page, and a `/xterm` browser demo using vendored xterm.js + JSX6 for full ANSI
-  rendering over the same binary WebSocket envelope.
-- **HTTP:** add `protocol:"binary"`; the relay passes frames unchanged. The classic page remains a text surface; the
-  `/xterm` demo is the ANSI terminal surface.
-
-The JSON v1 protocol and `tiny` are unchanged; the binary side is new and may expand its hello fields while v1 is
-stabilizing.
-
-## 5. Backlog / known gaps
+## 4. Backlog / known gaps
 
 | Item                           | State                                                                  | Next action                                           |
 | ------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------- |
@@ -113,18 +68,21 @@ stabilizing.
 | Windows peer credentials       | Documented gap; ACL is the boundary                                    | Fronting proxy for cross-user deployments             |
 | CI hardening                   | Java job uses online Maven; setup-java not SHA-pinned                  | Cache Maven, pin the action                           |
 
-## 6. Recommended order
+## 5. Next-step review
 
-1. Pull a backlog item only when it blocks a user.
-2. Java wire-case parity and fuzzing are the best next hardening work.
-3. Keep JSON v1, the binary frame layout, the HTTP relay-only boundary and the vendored xterm/JSX6 pins stable.
+1. **Hardening first:** Java wire-case parity and fuzzing give the most confidence without changing the protocol.
+2. **Consumption:** publish the Java artifact or bump fs-meta's pin only when that consumer is ready.
+3. **Ergonomics:** Java timeouts and better cooperative cancellation only when a user hits the limitation.
+4. **CI:** cache Maven, pin `setup-java` to a SHA, and keep the Java TUI job.
+5. **Windows:** cross-user deployments need a fronting proxy; the local same-uid rule is unchanged.
+6. Keep JSON v1, the binary frame layout, the HTTP relay-only boundary and the vendored xterm/JSX6 pins stable.
 
-## 7. References
+## 6. References
 
-- [archive/command-registry-step1.md](archive/command-registry-step1.md) — full Step 1 decision and implementation
-  record.
-- [http-patterns.md](http-patterns.md) — Step 2 config, static roots, relay and security.
-- [control-tui.md](control-tui.md) — Step 3 binary control/TUI protocol and clients.
+- [archive/command-registry-step1.md](archive/command-registry-step1.md) — Step 1 history.
+- [archive/steps-2-3.md](archive/steps-2-3.md) — Steps 2 and 3 history.
+- [http-patterns.md](http-patterns.md) — HTTP config, static roots, relay and security.
+- [control-tui.md](control-tui.md) — binary control/TUI protocol, bridges and bridge contract.
 - [TINY-PROTOCOL.md](../TINY-PROTOCOL.md) — request, status line, limits, security, versioning.
 - [REGISTRY.md](../REGISTRY.md) — descriptors, binders, `sys.help`.
 - [conformance/command-registry/README.md](../conformance/command-registry/README.md) — fixture, vectors, external
