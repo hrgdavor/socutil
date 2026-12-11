@@ -1,0 +1,108 @@
+{
+  "suite": "terminal",
+  "version": 1,
+  "cases": [
+    {
+      "name": "tty/hello",
+      "kind": "binary",
+      "method": "tty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "tty": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": false
+      },
+      "rows": 24,
+      "cols": 80,
+      "expect": {
+        "status": 0,
+        "stdout": "stdin=tty stdout=tty stderr=pipe\n"
+      }
+    },
+    {
+      "name": "tty/params",
+      "kind": "binary",
+      "method": "tty",
+      "shape": "params",
+      "params": {},
+      "cwd": "<ROOT>",
+      "tty": {
+        "stdin": false,
+        "stdout": true,
+        "stderr": false
+      },
+      "expect": {
+        "status": 0,
+        "stdout": "stdin=pipe stdout=tty stderr=pipe\n"
+      }
+    },
+    {
+      "name": "tty/null",
+      "kind": "binary",
+      "method": "tty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "tty": null,
+      "expect": {
+        "status": 0,
+        "stdout": "tty=unknown\n"
+      }
+    },
+    {
+      "name": "tty/absent",
+      "kind": "binary",
+      "method": "tty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "tty=unknown\n"
+      }
+    },
+    {
+      "name": "stdin-eof/text",
+      "kind": "binary",
+      "method": "echo",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "stdin_b64": "aGVsbG8K",
+      "stdin_eof": true,
+      "expect": {
+        "status": 0,
+        "stdout": "hello\n"
+      }
+    },
+    {
+      "name": "stdin-eof/empty",
+      "kind": "binary",
+      "method": "echo",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "stdin_eof": true,
+      "expect": {
+        "status": 0,
+        "stdout": ""
+      }
+    },
+    {
+      "name": "stdin-eof/binary",
+      "kind": "binary",
+      "method": "echo",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "stdin_b64": "AAECf4D/Cg==",
+      "stdin_eof": true,
+      "expect": {
+        "status": 0,
+        "stdout_b64": "AAECf4D/Cg=="
+      }
+    }
+  ]
+}

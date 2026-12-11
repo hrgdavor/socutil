@@ -101,7 +101,7 @@ public final class Main {
             Size size = terminal.getSize();
             int rows = size == null ? 0 : size.getRows();
             int cols = size == null ? 0 : size.getColumns();
-            ClientHello hello = new ClientHello(command, commandArgs, cwd, rows, cols);
+            ClientHello hello = new ClientHello(command, commandArgs, cwd, rows, cols, Tty.detect());
             client = BinaryClient.connect(Path.of(socket), hello);
 
             Terminal activeTerminal = terminal;
@@ -116,11 +116,25 @@ public final class Main {
                     }
                 }
             });
-
+            // JLine keeps ISIG on in raw mode, so Ctrl-C arrives as SIGINT, not as a 0x03 byte.
+            // Handle it here; the byte path below remains for a dumb terminal or a pipe.
+            terminal.handle(Terminal.Signal.INT, signal -> {
+                if (cancelSent.get()) {
+                    hardClosed.set(true);
+                    activeClient.close();
+                    return;
+                }
+                try {
+                    activeClient.sendCancel();
+                    cancelSent.set(true);
+                } catch (IOException failure) {
+                    activeClient.close();
+                }
+            });
             reader = Thread.startVirtualThread(
                     () -> readLoop(activeTerminal, activeClient, exit, done));
             inputThread = Thread.startVirtualThread(() -> inputLoop(
-                    activeTerminal, activeClient, exit, cancelSent, hardClosed, done));
+                    activeTerminal, activeClient, exit, cancelSent, hardClosed));
 
             // The input thread owns the blocking terminal read. Waiting here lets the reader
             // record EXIT/close the client even when input has not reached EOF. Terminal teardown
@@ -198,15 +212,17 @@ public final class Main {
             BinaryClient client,
             AtomicReference<Json.ExitInfo> exit,
             AtomicBoolean cancelSent,
-            AtomicBoolean hardClosed,
-            CountDownLatch done) {
+            AtomicBoolean hardClosed) {
         try {
             InputStream input = terminal.input();
             byte[] buffer = new byte[STDIN_CHUNK];
             while (exit.get() == null && !hardClosed.get()) {
                 int count = input.read(buffer);
                 if (count < 0) {
-                    break;
+                    // The local terminal is gone, but the daemon may still be drawing. Tell it
+                    // stdin ended and keep reading its output until it exits.
+                    client.sendStdinEof();
+                    return;
                 }
                 if (count == 0) {
                     continue;
@@ -230,11 +246,8 @@ public final class Main {
                 flushStdin(client, pending);
             }
         } catch (IOException error) {
-            if (exit.get() == null) {
-                exit.compareAndSet(null, new Json.ExitInfo(1, "connection closed"));
-            }
-        } finally {
-            done.countDown();
+            // Unblock the reader; it records EXIT or "connection closed" for the main thread.
+            client.close();
         }
     }
 

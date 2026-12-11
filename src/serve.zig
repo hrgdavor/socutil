@@ -45,6 +45,8 @@ pub const Request = struct {
     params: ?[]const registry.NamedParam = null,
     cwd: []const u8,
     env: []const EnvEntry = &.{},
+    /// Client-reported terminal shape; `null` means the client did not report it.
+    tty: ?registry.Tty = null,
 };
 
 pub const RequestError = error{
@@ -67,6 +69,7 @@ pub const RequestError = error{
     TooManyParams,
     NulInString,
     InvalidEnv,
+    InvalidTty,
     OutOfMemory,
 };
 
@@ -508,6 +511,7 @@ fn parseRequestObject(
     var params: ?[]const registry.NamedParam = null;
     var cwd: ?[]const u8 = null;
     var env: []const EnvEntry = &.{};
+    var tty: ?registry.Tty = null;
 
     for (root.object) |field| {
         if (std.mem.eql(u8, field.name, "v")) {
@@ -522,6 +526,8 @@ fn parseRequestObject(
             cwd = try asString(field.value);
         } else if (std.mem.eql(u8, field.name, "env")) {
             env = try parseEnv(arena, field.value);
+        } else if (std.mem.eql(u8, field.name, "tty")) {
+            tty = try parseTty(field.value);
         } else if (size_out) |size| {
             if (std.mem.eql(u8, field.name, "rows")) {
                 size.rows = try parseSizeValue(field.value);
@@ -554,6 +560,7 @@ fn parseRequestObject(
         .params = params,
         .cwd = working_dir,
         .env = env,
+        .tty = tty,
     };
 }
 
@@ -564,6 +571,43 @@ fn parseSizeValue(value: JsonValue) RequestError!u32 {
     };
     if (number < 0 or number > std.math.maxInt(u32)) return error.InvalidSize;
     return @intCast(number);
+}
+
+/// `tty` is optional; `null` (or an absent key) means the client did not report its stdio.
+/// A present object must carry exactly the three booleans: a partial report is not meaningful.
+fn parseTty(value: JsonValue) RequestError!?registry.Tty {
+    switch (value) {
+        .null => return null,
+        .object => |fields| {
+            if (fields.len != 3) return error.InvalidTty;
+            var tty: registry.Tty = .{};
+            var seen: u3 = 0;
+            for (fields) |field| {
+                if (std.mem.eql(u8, field.name, "stdin")) {
+                    tty.stdin = try asBool(field.value);
+                    seen |= 0b001;
+                } else if (std.mem.eql(u8, field.name, "stdout")) {
+                    tty.stdout = try asBool(field.value);
+                    seen |= 0b010;
+                } else if (std.mem.eql(u8, field.name, "stderr")) {
+                    tty.stderr = try asBool(field.value);
+                    seen |= 0b100;
+                } else {
+                    return error.InvalidTty;
+                }
+            }
+            if (seen != 0b111) return error.InvalidTty;
+            return tty;
+        },
+        else => return error.InvalidTty,
+    }
+}
+
+fn asBool(value: JsonValue) RequestError!bool {
+    return switch (value) {
+        .boolean => |flag| flag,
+        else => error.InvalidTty,
+    };
 }
 
 fn parseArgs(arena: std.mem.Allocator, value: JsonValue) RequestError![]const []const u8 {
@@ -670,6 +714,7 @@ pub fn requestErrorText(err: anyerror) []const u8 {
         error.TooManyParams => "invalid request: too many params\n",
         error.NulInString => "invalid request: a string contains NUL\n",
         error.InvalidEnv => "invalid request: env must be an object of strings\n",
+        error.InvalidTty => "invalid request: tty must be null or an object with boolean stdin, stdout and stderr\n",
         error.OutOfMemory => "server error: out of memory\n",
         else => "invalid request\n",
     };
@@ -838,6 +883,7 @@ fn handleJsonConnection(
         .out = .{ .writer = &writer.interface, .canceled = &canceled },
         .cwd = request.cwd,
         .env = request.env,
+        .tty = request.tty,
         .bindings = &prepared.bindings,
     };
 
@@ -902,6 +948,7 @@ const BinaryControl = struct {
 };
 
 fn binaryControlMain(control: *BinaryControl) void {
+    var stdin_ended = false;
     while (!control.done.load(.acquire)) {
         const header = binary.readHeader(control.reader) catch {
             if (!control.done.load(.acquire)) control.peerClosed();
@@ -930,6 +977,10 @@ fn binaryControlMain(control: *BinaryControl) void {
 
         switch (header.kind) {
             @backingInt(binary.FrameType.stdin) => {
+                if (stdin_ended) {
+                    control.fail("invalid binary frame: stdin after stdin_eof");
+                    return;
+                }
                 control.queue.push(payload) catch |err| {
                     switch (err) {
                         error.Closed => return,
@@ -938,6 +989,18 @@ fn binaryControlMain(control: *BinaryControl) void {
                     }
                     return;
                 };
+            },
+            @backingInt(binary.FrameType.stdin_eof) => {
+                if (payload.len != 0) {
+                    control.fail("invalid stdin_eof frame: payload must be empty");
+                    return;
+                }
+                if (stdin_ended) {
+                    control.fail("invalid binary frame: stdin_eof repeated");
+                    return;
+                }
+                stdin_ended = true;
+                control.queue.closeInput();
             },
             @backingInt(binary.FrameType.resize) => {
                 var resize_arena = std.heap.ArenaAllocator.init(control.gpa);
@@ -1041,6 +1104,7 @@ fn handleBinaryConnection(
         .out = .{ .writer = &out.writer, .canceled = &canceled },
         .cwd = hello.request.cwd,
         .env = hello.request.env,
+        .tty = hello.request.tty,
         .bindings = &prepared.bindings,
     };
     context.setSize(.{

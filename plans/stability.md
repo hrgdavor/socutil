@@ -24,7 +24,7 @@ a deliberate spec update and matching tests.
 | --------------- | ------------------------------------------------ | ------------------------------------------- |
 | detection       | first byte `{` = JSON, `0x01` = `HELLO`          | `serve_test`, `stability_test`              |
 | frame header    | `type:u8`, `flags:u8`, `length:u32 LE` (6 bytes) | `binary.header_len`, `stability_test`       |
-| frame types     | `HELLO=0x01`, `STDIN=0x02`, `STDOUT=0x03`, `RESIZE=0x04`, `CANCEL=0x05`, `EXIT=0x06`, `CONTROL=0x07` | `binary.FrameType`, `stability_test` |
+| frame types     | `HELLO=0x01`, `STDIN=0x02`, `STDOUT=0x03`, `RESIZE=0x04`, `CANCEL=0x05`, `EXIT=0x06`, `CONTROL=0x07`, `STDIN_EOF=0x08` | `binary.FrameType`, `stability_test` |
 | payload limit   | 16 MiB                                           | `binary.max_payload`, fuzz tests            |
 | hello limit     | 1 MiB                                            | `binary.max_hello_payload`, fuzz tests      |
 | flags           | must be 0                                        | `serve_test`                                |

@@ -50,7 +50,8 @@ class BinaryClientTest {
         });
 
         try (BinaryClient client = BinaryClient.connect(
-                socket, new ClientHello("app.tui", List.of("--plain", "x"), cwd, 24, 80))) {
+                socket, new ClientHello(
+                        "app.tui", List.of("--plain", "x"), cwd, 24, 80, new Tty(true, false, true)))) {
             assertEquals("session-1", client.serverHello().session());
             assertEquals(24, client.serverHello().rows());
             assertEquals(80, client.serverHello().cols());
@@ -64,6 +65,8 @@ class BinaryClientTest {
         assertTrue(hello.contains("\"cwd\":\"" + Json.escape(cwd) + "\""), hello);
         assertTrue(hello.contains("\"rows\":24"), hello);
         assertTrue(hello.contains("\"cols\":80"), hello);
+        assertTrue(hello.contains(
+                "\"tty\":{\"stdin\":true,\"stdout\":false,\"stderr\":true}"), hello);
         assertTrue(hello.contains("\"env\":{"), hello);
         assertTrue(hello.contains("\"TERM\":"), hello);
     }

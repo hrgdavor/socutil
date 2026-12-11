@@ -224,6 +224,7 @@ A handler gets a `Context` with the bound parameters, the request's `cwd`, stdin
 | `ctx.flush`                         | flush a streaming command's output                                   |
 | `ctx.resolvePath(path)`             | resolve a relative path against the authoritative `cwd`              |
 | `ctx.envGet(name)`                  | opt-in access to the informational environment                       |
+| `ctx.tty`                           | `?Tty` with `stdin`/`stdout`/`stderr` booleans; `null` when not reported |
 
 The framework invokes the handler only after the request parsed, the command resolved and the shape
 bound. A command-level failure is a positive status and diagnostics on the status line; a protocol

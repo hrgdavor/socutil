@@ -66,7 +66,7 @@ raw bytes and is not required to be UTF-8.
 ### 3.2 JSON object
 
 ```json
-{"v":1,"command":"scan","args":["--limit","10","."],"cwd":"/home/me/proj","env":{"PATH":"/usr/bin"}}
+{"v":1,"command":"scan","args":["--limit","10","."],"cwd":"/home/me/proj","tty":{"stdin":true,"stdout":false,"stderr":true},"env":{"PATH":"/usr/bin"}}
 ```
 
 | key       | type                                 | required | rules                                                                                  |
@@ -76,6 +76,7 @@ raw bytes and is not required to be UTF-8.
 | `args`    | array of strings                     | one of   | the argv shape; may be empty; order and empty strings preserved; no NUL in any element |
 | `params`  | object of name to value              | one of   | the named shape; values are string, number, boolean, or an array for a repeated param  |
 | `cwd`     | string                               | yes      | absolute, non-empty; no NUL; valid UTF-8; authoritative for relative path parameters   |
+| `tty`     | object or `null`                     | no       | client-reported stdio shape; see below; `null` and an absent key both mean “not reported” |
 | `env`     | object of string to string           | no       | informational; names contain no `=` and no NUL; values contain no NUL; valid UTF-8     |
 
 **Command names.** A command is a method name, never a filesystem path. The grammar is
@@ -109,6 +110,15 @@ server may reject a `cwd` that is not absolute. `env` is informational and ignor
 opts in; it is never logged, echoed in an error, or required. `--no-env` omits the key. A `PWD` in
 `env` is not authoritative over `cwd`.
 
+**`tty`.** The object has exactly three booleans, `stdin`, `stdout` and `stderr`; `true` means the
+client's stream of that name is a terminal (for the browser's terminal emulator, a terminal-like
+surface). It is the only way a daemon can know whether the caller can render ANSI or supply raw
+keys: the daemon's own stdio is the socket. `tiny` sends the object with the `isatty` result of its
+own descriptors 0, 1 and 2. A client that cannot determine the shape sends `"tty": null` or omits
+the key; the server then reports `null` to the handler, never “all pipes”. A present object with a
+missing, extra or non-boolean member is an invalid request. Like `env`, `tty` is informational and
+must not be used as an authorization decision.
+
 **Unknown keys are ignored**, so a v1 server can receive a future additive field without failing.
 A duplicate JSON key is invalid at any level. All strings must be valid UTF-8, and a decoded NUL is
 invalid in `command`, `args`, `params` names/strings, `cwd` or `env`.
@@ -126,6 +136,16 @@ directly; the prose above is authoritative):
     "args": { "type": "array", "items": { "type": "string" } },
     "params": { "type": "object" },
     "cwd": { "type": "string", "minLength": 1 },
+    "tty": {
+      "type": ["object", "null"],
+      "properties": {
+        "stdin": { "type": "boolean" },
+        "stdout": { "type": "boolean" },
+        "stderr": { "type": "boolean" }
+      },
+      "required": ["stdin", "stdout", "stderr"],
+      "additionalProperties": false
+    },
     "env": { "type": "object", "additionalProperties": { "type": "string" } }
   },
   "additionalProperties": true
@@ -137,7 +157,7 @@ directly; the prose above is authoritative):
 A call with argv, which is what `tiny --socket /run/app.sock scan --limit 10 .` sends:
 
 ```json
-{"v":1,"command":"scan","args":["--limit","10","."],"cwd":"/home/me/proj","env":{"PATH":"/usr/bin","HOME":"/home/me"}}
+{"v":1,"command":"scan","args":["--limit","10","."],"cwd":"/home/me/proj","tty":{"stdin":true,"stdout":true,"stderr":true},"env":{"PATH":"/usr/bin","HOME":"/home/me"}}
 ```
 
 The same call with named params, as a structured client may send it:

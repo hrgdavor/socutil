@@ -149,6 +149,17 @@
       "mutating": false,
       "hidden": false,
       "deprecated": false
+    },
+    {
+      "name": "tty",
+      "summary": "Report the client tty flags",
+      "usage": "tty",
+      "params": [],
+      "output": "text",
+      "streaming": false,
+      "mutating": false,
+      "hidden": false,
+      "deprecated": false
     }
   ]
 }

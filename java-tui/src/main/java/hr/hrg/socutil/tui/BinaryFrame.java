@@ -28,6 +28,7 @@ final class BinaryFrame {
     static final int CANCEL = 0x05;
     static final int EXIT = 0x06;
     static final int CONTROL = 0x07;
+    static final int STDIN_EOF = 0x08;
 
     private BinaryFrame() {
     }
@@ -79,6 +80,6 @@ final class BinaryFrame {
     }
 
     static boolean validType(int type) {
-        return type >= HELLO && type <= CONTROL;
+        return type >= HELLO && type <= STDIN_EOF;
     }
 }

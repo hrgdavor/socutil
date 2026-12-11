@@ -208,6 +208,52 @@
       }
     },
     {
+      "name": "tty/object",
+      "kind": "call",
+      "method": "tty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "tty": {
+        "stdin": true,
+        "stdout": false,
+        "stderr": true
+      },
+      "expect": {
+        "status": 0,
+        "stdout": "stdin=tty stdout=pipe stderr=tty\n"
+      }
+    },
+    {
+      "name": "tty/params",
+      "kind": "call",
+      "method": "tty",
+      "shape": "params",
+      "params": {},
+      "cwd": "<ROOT>",
+      "tty": {
+        "stdin": false,
+        "stdout": true,
+        "stderr": false
+      },
+      "expect": {
+        "status": 0,
+        "stdout": "stdin=pipe stdout=tty stderr=pipe\n"
+      }
+    },
+    {
+      "name": "tty/absent",
+      "kind": "call",
+      "method": "tty",
+      "shape": "args",
+      "args": [],
+      "cwd": "<ROOT>",
+      "expect": {
+        "status": 0,
+        "stdout": "tty=unknown\n"
+      }
+    },
+    {
       "name": "sys.help/names",
       "kind": "call",
       "method": "sys.help",
@@ -218,7 +264,7 @@
       "cwd": "<ROOT>",
       "expect": {
         "status": 0,
-        "stdout": "args\ncwd\necho\nempty\nenv\nfail\nsignal\nstatus\nstream\nsys.help\n"
+        "stdout": "args\ncwd\necho\nempty\nenv\nfail\nsignal\nstatus\nstream\nsys.help\ntty\n"
       }
     },
     {
@@ -232,7 +278,7 @@
       "cwd": "<ROOT>",
       "expect": {
         "status": 0,
-        "stdout": "args\tPrint the bound argument values\ncwd\tPrint the request cwd\necho\tCopy stdin to stdout\nempty\tSucceed with no output\nenv\tPrint an environment value or unset\nfail\tWrite a failure message and exit 1\nsignal\tReturn a negative status for a signal\nstatus\tExit with the given status code\nstream\tWrite two lines and succeed\nsys.help\tDescribe the commands this daemon serves\n"
+        "stdout": "args\tPrint the bound argument values\ncwd\tPrint the request cwd\necho\tCopy stdin to stdout\nempty\tSucceed with no output\nenv\tPrint an environment value or unset\nfail\tWrite a failure message and exit 1\nsignal\tReturn a negative status for a signal\nstatus\tExit with the given status code\nstream\tWrite two lines and succeed\nsys.help\tDescribe the commands this daemon serves\ntty\tReport the client tty flags\n"
       }
     },
     {
@@ -243,6 +289,24 @@
         "status": 1,
         "errtext_contains": "unknown command",
         "close": true
+      }
+    },
+    {
+      "name": "wire/tty-null",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoidHR5IiwiYXJncyI6W10sImN3ZCI6Ii8iLCJ0dHkiOm51bGx9Cg==",
+      "expect": {
+        "status": 0,
+        "stdout": "tty=unknown\n"
+      }
+    },
+    {
+      "name": "wire/tty-invalid",
+      "kind": "wire",
+      "request_b64": "eyJ2IjoxLCJjb21tYW5kIjoidHR5IiwiYXJncyI6W10sImN3ZCI6Ii8iLCJ0dHkiOnRydWV9Cg==",
+      "expect": {
+        "status": 1,
+        "errtext_contains": "tty must be"
       }
     },
     {

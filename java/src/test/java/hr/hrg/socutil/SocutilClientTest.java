@@ -97,6 +97,18 @@ class SocutilClientTest {
     }
 
     @Test
+    void withTtyAddsTheReportToTheRequest() throws Exception {
+        daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(0, "", ""));
+        try (SocutilClient client = SocutilClient.connect(daemon.path())
+                .withTty(new Tty(true, false, true))) {
+            client.call("scan", List.of());
+        }
+
+        Map<String, Object> request = parse(daemon.lastRequest().line());
+        assertEquals(Map.of("stdin", true, "stdout", false, "stderr", true), request.get("tty"));
+    }
+
+    @Test
     void aPositiveStatusIsAnExitCode() throws Exception {
         daemon = FakeDaemon.start(request -> FakeDaemon.Response.status(7, "", ""));
         try (SocutilClient client = SocutilClient.connect(daemon.path())) {

@@ -30,6 +30,7 @@ test "protocol and frame constants are pinned" {
     try std.testing.expectEqual(@as(u8, 0x05), @backingInt(binary.FrameType.cancel));
     try std.testing.expectEqual(@as(u8, 0x06), @backingInt(binary.FrameType.exit));
     try std.testing.expectEqual(@as(u8, 0x07), @backingInt(binary.FrameType.control));
+    try std.testing.expectEqual(@as(u8, 0x08), @backingInt(binary.FrameType.stdin_eof));
 }
 
 test "HTTP protocol names and boundary are pinned" {

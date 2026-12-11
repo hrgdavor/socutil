@@ -17,7 +17,7 @@ to one, and relays it to the page like a terminal. It is a library plus two bina
 The command side is the v1 protocol in [TINY-PROTOCOL.md](TINY-PROTOCOL.md): a named-command
 registry, an argv or named-params call, and one `<exit> <errtext>` status line before stdout. The
 descriptor and the optional `sys.help` introspection are in [REGISTRY.md](REGISTRY.md); the Java
-client lives in [`java/`](java/).
+client lives in [`java/`](java/), and the Java daemon-side library in [`java-server/`](java-server/).
 
 See [SHELL.md](SHELL.md) for how to call Unix sockets from the shell, and how to skip the fork where
 the shell allows it.
@@ -168,6 +168,10 @@ value is the exit code, and a negative value is `-signal`. `tiny` writes `errtex
 is no separate stderr channel in the protocol. The details are
 [TINY-PROTOCOL.md](TINY-PROTOCOL.md) and [REGISTRY.md](REGISTRY.md).
 
+Both envelopes also carry an optional `tty` object — `{"stdin":true,"stdout":false,"stderr":true}` —
+or `null`/an absent key when the client cannot tell. It reports whether the caller's streams are
+terminals, which is what lets a command choose ANSI/TUI output without guessing from `TERM`.
+
 `socutil serve` also accepts the binary framed terminal protocol on the same socket: a first byte of
 `0x01` starts a HELLO/STDIN/STDOUT/RESIZE/CANCEL/EXIT session, while `{` remains JSON v1 exactly as
 above. The Linux-only `socutil-tui` bridge is a thin raw-terminal client for it:
@@ -182,6 +186,9 @@ RESIZE, and restores the terminal on every exit path. It is intentionally a **du
 not a terminal emulator: it does not enter/leave the alternate screen, clear scrollback, position the
 cursor, interpret ANSI, or implement line editing. The daemon command owns the screen and sends those
 sequences itself.
+
+A client whose stdin reaches EOF sends `STDIN_EOF` (`0x08`); the daemon sees end-of-input without a
+cancel, so a piped command can finish normally. `CANCEL` remains the deliberate stop.
 
 That is deliberate. The daemon's TUI code must be reusable and testable in its own TUI/test harness;
 **testing a daemon command does not require `socutil-tui`**. The bridge exists to prove the socket and
@@ -210,12 +217,15 @@ try (SocutilClient client = SocutilClient.connect(Path.of("/tmp/socutil-dev.sock
 
 Every call opens its own connection because v1 is one call per connection. The HTTP UI stays what it
 was: a raw relay over sockets selected by name; no HTTP endpoint invokes commands in this step.
+The optional `withTty(Tty)` reports the caller's stdin/stdout/stderr shape; it is omitted by
+default, which the daemon treats as “not reported”.
 
 A separate Java TUI bridge lives in [`java-tui/`](java-tui/) (`hr.hrg.socutil.tui`). It is a standalone
 Maven module using JLine 3 and does not add a dependency to the core client. It is the same dumb
 transport contract: raw mode, binary frames, STDIN/STDOUT, RESIZE, Ctrl-C → CANCEL, terminal restore,
-and no screen/redraw logic. The command stays testable without this module. Tests need only a fake
-`AF_UNIX` server, not a TTY:
+and no screen/redraw logic. Its HELLO reports `isatty` for its own stdin/stdout/stderr, or `null` when
+the native check is unavailable. The command stays testable without this module. Tests need only a
+fake `AF_UNIX` server, not a TTY:
 
 ```sh
 mvn -o -B -f java-tui/pom.xml test
@@ -229,10 +239,21 @@ java --enable-native-access=ALL-UNNAMED \
 The Java bridge reports `socutil-tui 0.6.0`; use `--enable-native-access=ALL-UNNAMED` for the JLine FFM
 provider. (`java-tui/` is not part of the core `java/` artifact.)
 
+A **daemon-side** Java library lives in [`java-server/`](java-server/) (`hr.hrg.socutil.server`).
+It binds the AF_UNIX listener, serves v1 and binary sessions, exposes `TuiContext` with
+stdin/stdout/size/tty/resize/cancel, and provides `Screen` ANSI helpers plus a `Pty` runner for
+existing programs (`htop`, `vim`, …). It has no runtime dependencies; the PTY runner uses
+`java.lang.foreign` on Linux and needs `--enable-native-access=ALL-UNNAMED`.
+
+```sh
+mvn -o -B -f java-server/pom.xml test
+```
+
 The shared conformance fixture is a separate test-only executable, `socutil-fixture`, built from
-`src/fixture.zig` and installed by `zig build`. Its fixed registry and the shared vectors live in
-[`conformance/command-registry/`](conformance/command-registry/); the fixture is not part of a
-release archive.
+`src/fixture.zig` and installed by `zig build`. Its fixed registry and the v1 vectors live in
+[`conformance/command-registry/`](conformance/command-registry/); the binary terminal vectors
+(`tty` in the HELLO and `STDIN_EOF`) live in [`conformance/terminal/`](conformance/terminal/). The
+fixture is not part of a release archive.
 
 ## Binary releases
 
@@ -371,16 +392,17 @@ to or written.
 - **Never path-driven.** No endpoint reads a path from a request. The worst a malformed or hostile request
   can do is name a socket that is not in the scan, which is a `404`; it cannot reach a file the configured
   directories do not contain.
-- **The page types text; the tunnel is still byte-exact.** The input box encodes what you type as UTF-8 and
-  appends a newline, and the page renders output as UTF-8 text. The WebSocket transport itself passes bytes
-  unchanged in both directions, so a protocol that needs binary needs a different client (or a future raw
-  input mode), not a different transport.
-- **Bounded.** Up to 1 MiB of unread socket output is buffered per session; beyond that the oldest half is
-  dropped so a stalled browser cannot make the server grow without bound. A WebSocket message must fit the
-  64 KiB read buffer.
+- **The classic page types text; `/xterm` is the binary/ANSI surface.** The classic input box encodes what
+  you type as UTF-8 and appends a newline, and it renders output as UTF-8 text. The WebSocket transport
+  itself passes bytes unchanged in both directions; `/xterm` uses that to carry binary frames and render
+  ANSI.
+- **Bounded.** Up to 1 MiB of unread socket output is buffered per session; beyond that a `raw` or `socutil`
+  session drops the oldest half, while a `binary` session closes instead of truncating a frame. A WebSocket
+  message must fit the 64 KiB read buffer.
 - **`serve` is a development mode, not a service.** It hosts `echo`, `status` and `sys.help` on one
   `AF_UNIX` socket and has no HTTP; a real daemon owns its own socket and registry and calls the
-  library. The HTTP UI is unchanged and does not invoke commands in this step.
+  library. There is no HTTP method-invocation endpoint; a binary page names its command in the HELLO, as
+  the protocol requires.
 
 ## Tests
 
@@ -389,13 +411,15 @@ bun run build      # -> zig-out/bin/socutil[.exe], socutil-cli[.exe] and socutil
 bun run test       # the default suite: toolchain check, end-to-end test, CLI test
 zig build test     # unit tests, the v1 end-to-end suite, and the shared conformance vectors
 mvn -o -f java/pom.xml test   # the Java client, including the same conformance call cases
+mvn -o -f java-server/pom.xml test   # the Java daemon-side library (PTY tests on Linux)
 bun run test:ui    # opt-in: the page in a real browser
 ```
 
 `zig build test` and the Java suite both read
 `conformance/command-registry/vectors-v1.json`; the fixture's `sys.help --json` is checked against
-`fixture-v1.json`. The Zig runner covers both `call` and `wire` cases; the Java runner covers the
-`call` cases (the server-side wire cases are Zig-only by design).
+`fixture-v1.json`, and `conformance/terminal/vectors-binary.json` covers the terminal protocol. The
+Zig runner covers `call`, `wire` and binary cases; the Java runner covers the v1 `call` cases (the
+server-side wire and binary cases are Zig-only by design).
 
 Full detail on what each test covers: [TESTING.md](TESTING.md).
 
@@ -418,7 +442,9 @@ Full detail on what each test covers: [TESTING.md](TESTING.md).
 | `src/ui/`                       | the page, script and stylesheet, embedded at build time                                             |
 | `java/`                         | `hr.hrg.socutil`, the JDK 25 v1 client (client-only, no runtime deps)                               |
 | `java-tui/`                     | the standalone JDK 25 JLine binary TUI bridge (`hr.hrg.socutil.tui`)                                |
+| `java-server/`                  | `hr.hrg.socutil.server`, the Java daemon library: listener, v1, binary TUI, Screen, PTY             |
 | `conformance/command-registry/` | the fixture registry, `sys.help` envelope and shared `call`/`wire` vectors                          |
+| `conformance/terminal/`         | the binary terminal vectors: HELLO `tty`, `STDIN_EOF`                                              |
 | `TINY-PROTOCOL.md`              | the v1 wire: request, status line, limits, security                                                 |
 | `REGISTRY.md`                   | the command names, descriptor schema and `sys.help` pattern                                         |
 | `SHELL.md`                      | calling Unix sockets from the shell; fork-skipping per shell                                        |

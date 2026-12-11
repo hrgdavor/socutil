@@ -8,6 +8,7 @@ bun run test       # the default suite: toolchain check, end-to-end test, CLI te
 zig build test     # Zig unit tests + v1 end-to-end + shared conformance vectors
 mvn -o -f java/pom.xml test       # the Java client and conformance call cases
 mvn -o -f java-tui/pom.xml test   # the standalone JLine TUI module
+mvn -o -f java-server/pom.xml test # the Java daemon-side library (PTY tests on Linux)
 ```
 
 `bun run test` runs `run-tests.mjs`, which executes the steps below in order and stops at the first
@@ -58,7 +59,9 @@ refusal, HEAD/405, configured+scanned `/api/sockets` order and `protocol`, raw b
 - binary framing and the terminal session in `src/binary.zig` and `src/serve_test.zig`: HELLO
   exchange and opaque session, initial size, STDIN/STDOUT frames, resize callback, cancel -> 130,
   handler errors -> EXIT 1, invalid flags/length/type/hello, first-byte detection and silent close,
-  plus the unchanged JSON v1 empty-preamble regression;
+  `STDIN_EOF` ending input without cancel, plus the unchanged JSON v1 empty-preamble regression;
+- client `tty` metadata in `src/serve_test.zig`: the object in v1 and binary HELLO, `null` and an
+  absent key as “not reported”, and rejection of a partial, extra or non-boolean object;
 - unit tests in `src/registry.zig` and `src/serve.zig` — name grammar, descriptor validation, both
   binders sharing defaults and errors, request-envelope parsing (exactly one shape, duplicate keys,
   limits, UTF-8/NUL), `sys.help` modes and the status-line codec;
@@ -79,18 +82,20 @@ It is separate from the implementation tests above and is deliberately authored 
 implementation:
 
 - `socutil-fixture` (`src/fixture.zig`) is a fixed, compiled-in registry (`echo`, `args`, `status`,
-  `fail`, `signal`, `empty`, `stream`, `env`, `cwd`, `sys.help`) over one `AF_UNIX` socket. `zig
+  `fail`, `signal`, `empty`, `stream`, `env`, `cwd`, `tty`, `sys.help`) over one `AF_UNIX` socket. `zig
   build` installs it; release archives do not copy it.
-- `vectors-v1.json` has `call` cases (method, shape, args or params, cwd, env, stdin, expected
+- `vectors-v1.json` has `call` cases (method, shape, args or params, cwd, env, tty, stdin, expected
   status/errtext/stdout) and `wire` cases (exact request bytes, status, `errtext_contains`, close).
   `<ROOT>` is the runner's temporary directory; binary fields are base64.
 - `src/conformance_test.zig` runs every case against the fixture and compares the fixture's `sys.help
   --json` semantically with `fixture-v1.json`. It is imported by `src/lib.zig`'s test block, so
   `zig build test` runs it. The vector file is resolved from the repo root, then one directory up;
   a missing file fails clearly rather than skipping.
+- `conformance/terminal/vectors-binary.json` is the binary companion: HELLO `tty`, `null`/absent
+  tty, and `STDIN_EOF` cases. The same runner starts the fixture and drives a real binary session.
 - `java/src/test/java/hr/hrg/socutil/ConformanceTest.java` reads the same vectors and runs the `call`
   cases against a fresh `FakeDaemon` per case, checking the encoded request (command, args or params,
-  cwd, stdin, env), status and stdout; it parses `fixture-v1.json` as a `Schema`.
+  cwd, stdin, env, tty), status and stdout; it parses `fixture-v1.json` as a `Schema`.
   `WireConformanceTest` runs the `wire` cases against the real fixture, and skips cleanly when it is
   absent. Surefire runs in `java/`, so the runner resolves `../conformance/...` first.
 
@@ -118,11 +123,23 @@ The standalone Java TUI bridge is a second module:
 JAVA_HOME="C:\Program Files\Java\jdk-25" mvn -o -B -f java-tui/pom.xml test
 ```
 
-Its 19 tests cover the local frame codec (round trip, flags, type, 16 MiB/1 MiB limits), EXIT status
-mapping, server HELLO parsing, and a real `AF_UNIX` fake server for client HELLO fields/env, server
+Its 20 tests cover the local frame codec (round trip, flags, type, STDIN_EOF, 16 MiB/1 MiB limits), EXIT status
+mapping, server HELLO parsing, and a real `AF_UNIX` fake server for client HELLO fields/env/tty, server
 HELLO, STDIN/STDOUT, RESIZE, CANCEL -> EXIT 130 and malformed frames. The module has no test-time TTY
 requirement; a separate dumb-terminal process smoke sends Ctrl-C through the bridge and confirms CANCEL
 and exit 130. CI runs the same Maven command in a separate `java-tui` job under JDK 25.
+
+The Java daemon-side library is a third module:
+
+```sh
+mvn -o -B -f java-server/pom.xml test
+```
+
+Its 15 tests cover the frame codec and limits, the v1 request/status path, binary HELLO, stdin,
+stdout, `STDIN_EOF`, resize, cancel → EXIT 130, the tty report, v1-command-over-binary fallback, unknown
+commands, and the Screen ANSI sequences. Three PTY tests are Linux-only: they run `/bin/sh` on a
+pseudo-terminal and check output, resize (`stty size`) and cancel (a signal status). The module
+needs no Zig binary.
 
 The end-to-end test builds nothing: build first (it says so if the binary is missing). It starts the
 server on port 0, reads the port from the server's own startup line, and drives a real unix socket with a
@@ -147,13 +164,13 @@ DevTools Protocol. It runs the same scenario twice: the default tunnel, then the
 overrides that) and prints `SKIP` and exits 0 when none is installed; the server-side test is the mandatory
 one, and this one is an enhancement. Its profile and fixture live under the project's
 `.tmp/socutil-ui-smoke/`. The browser test also loads a configured `protocol:"binary"` socket and checks the
-client HELLO (configured command/args/cwd and measured size), binary reassembly across WS messages,
+client HELLO (configured command/args/cwd, measured size and the `tty` report), binary reassembly across WS messages,
 STDOUT/exit display, RESIZE on window resize, CANCEL, and that no text control frames are sent.
 
-`socutil-tui` is Linux-only and has no committed automation yet; a PTY run against `socutil serve`
-checks raw mode, echo, SIGWINCH -> RESIZE, Ctrl-C -> CANCEL/130 and termios restoration. The binary
-protocol itself is covered by `zig build test` (`src/binary.zig` and the binary tests in
-`src/serve_test.zig`).
+`socutil-tui` is Linux-only. `shell/tui-pty-test.py` runs `socutil serve` and the real bridge on a
+PTY and checks raw mode, echo, SIGWINCH -> RESIZE, Ctrl-C -> CANCEL/130 and termios restoration; the
+CI `test` job runs it after the build. The binary protocol itself is covered by `zig build test`
+(`src/binary.zig` and the binary tests in `src/serve_test.zig`).
 
 The bridge is intentionally not required to test a daemon command. The command should have its own TUI/test
 harness so screen logic, alternate-screen entry/exit, redraw and key handling are tested without

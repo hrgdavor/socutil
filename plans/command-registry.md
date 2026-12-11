@@ -35,6 +35,8 @@ consumption.
   the spec; hidden/experimental inclusion is the daemon's choice.
 - **Request:** exactly one of `args` (argv) or `params` (named); `cwd` authoritative; `env` opt-in; one request per
   connection.
+- **Client stdio:** `tty` is an optional client-reported object (`stdin`/`stdout`/`stderr` booleans); `null` or an
+  absent key means “not reported”, never “all pipes”. It is informational, not an authorization boundary.
 - **Response:** one status line, then raw stdout. `0` success, positive exit, negative `-signal`. Bare `<errtext>` is
   assumed exit 1. Empty response is exit 1. No separate stderr stream; `errtext` is the diagnostic slot.
 - **`tiny`:** argv-only, frame-free; writes `errtext` to stderr; no explicit cancel and no maximum lifetime; closing

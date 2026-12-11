@@ -50,6 +50,20 @@ class WireTest {
     }
 
     @Test
+    void encodesTheTtyReportAndOmitsItWhenUnknown() throws Exception {
+        Path cwd = Path.of("").toAbsolutePath();
+        Map<String, Object> request = parseRequest(new String(
+                Wire.encodeRequest("scan", List.of(), null, cwd, null, new Tty(true, false, true)),
+                UTF_8));
+        assertEquals(Map.of("stdin", true, "stdout", false, "stderr", true), request.get("tty"));
+
+        Map<String, Object> unknown = parseRequest(new String(
+                Wire.encodeRequest("scan", List.of(), null, cwd, null),
+                UTF_8));
+        assertFalse(unknown.containsKey("tty"));
+    }
+
+    @Test
     void aRequestCarriesExactlyOneShape() {
         Path cwd = Path.of("").toAbsolutePath();
         assertThrows(ProtocolException.class,

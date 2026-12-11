@@ -61,6 +61,19 @@ const max_positionals = max_args + 1; // the command plus its arguments
 const max_path = 4096;
 const max_command = 64;
 
+const Tty = struct {
+    stdin: bool,
+    stdout: bool,
+    stderr: bool,
+};
+
+/// POSIX `isatty`: a descriptor is a terminal exactly when `tcgetattr` succeeds. This uses the
+/// direct syscall, so the static `-lc none` build stays intact.
+fn isTty(fd: i32) bool {
+    _ = std.posix.tcgetattr(fd) catch return false;
+    return true;
+}
+
 fn failed(result: usize) bool {
     return @as(isize, @bitCast(result)) < 0;
 }
@@ -272,12 +285,27 @@ fn escapedLen(s: []const u8) usize {
     return n;
 }
 
+fn boolText(value: bool) []const u8 {
+    return if (value) "true" else "false";
+}
+
+/// The `tty` fragment, with its leading comma, written once and reused by the length check and
+/// the actual preamble. The buffer is sized for the three booleans; `null` cannot happen.
+fn ttyJson(buffer: []u8, tty: Tty) ?[]const u8 {
+    return std.fmt.bufPrint(
+        buffer,
+        ",\"tty\":{{\"stdin\":{s},\"stdout\":{s},\"stderr\":{s}}}",
+        .{ boolText(tty.stdin), boolText(tty.stdout), boolText(tty.stderr) },
+    ) catch null;
+}
+
 /// TINY-PROTOCOL.md § 9: compute the preamble length before writing, so an over-limit request fails
 /// before a byte is sent.
 fn preambleLen(
     command: []const u8,
     args: []const []const u8,
     cwd: []const u8,
+    tty_json: []const u8,
     include_env: bool,
     env_keys: []const []const u8,
     env_values: []const []const u8,
@@ -291,6 +319,7 @@ fn preambleLen(
     }
     n += "],\"cwd\":".len;
     n += escapedLen(cwd);
+    n += tty_json.len;
     if (include_env) {
         n += ",\"env\":{".len;
         for (env_keys, env_values, 0..) |key, value, i| {
@@ -310,6 +339,7 @@ fn writePreamble(
     command: []const u8,
     args: []const []const u8,
     cwd: []const u8,
+    tty_json: []const u8,
     include_env: bool,
     env_keys: []const []const u8,
     env_values: []const []const u8,
@@ -323,6 +353,7 @@ fn writePreamble(
     }
     out.put("],\"cwd\":");
     out.putString(cwd);
+    out.put(tty_json);
     if (include_env) {
         out.put(",\"env\":{");
         for (env_keys, env_values, 0..) |key, value, i| {
@@ -743,14 +774,25 @@ pub fn main(init: std.process.Init) u8 {
         }
     }
 
-    if (preambleLen(command, command_args, cwd, send_env, env_keys, env_values) == null) {
+    const tty = Tty{
+        .stdin = isTty(STDIN),
+        .stdout = isTty(STDOUT),
+        .stderr = isTty(STDERR_FILENO),
+    };
+    var tty_buffer: [64]u8 = undefined;
+    const tty_text = ttyJson(&tty_buffer, tty) orelse {
+        complain("tiny: cannot format the tty report\n");
+        return 2;
+    };
+
+    if (preambleLen(command, command_args, cwd, tty_text, send_env, env_keys, env_values) == null) {
         complain("tiny: request preamble is too large\n");
         return 2;
     }
 
     const fd = connectTo(endpoint.?) orelse return 1;
     var out = JsonOut{ .fd = fd };
-    writePreamble(&out, command, command_args, cwd, send_env, env_keys, env_values);
+    writePreamble(&out, command, command_args, cwd, tty_text, send_env, env_keys, env_values);
     if (out.failed) {
         _ = linux.close(fd);
         return 1;

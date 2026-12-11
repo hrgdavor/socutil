@@ -29,6 +29,28 @@ jobs:
           zig build -Doptimize=ReleaseFast
           bun e2e.mjs
 
+      - name: socutil-tui PTY
+        run: python3 shell/tui-pty-test.py
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: mlugg/setup-zig@v2 # v2
+        with:
+          version: 0.17.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Build
+        run: zig build
+
+      # GitHub's ubuntu image ships Chrome at /usr/bin/google-chrome; when it is absent the
+      # script prints SKIP and exits 0, so this job never fails for a missing browser.
+      - name: Browser smoke
+        run: bun ui-smoke.mjs
+
   java:
     runs-on: ubuntu-latest
     steps:
@@ -64,3 +86,17 @@ jobs:
 
       - name: Java TUI tests
         run: mvn -B -f java-tui/pom.xml test
+
+  java-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # The PTY tests are Linux-only and use java.lang.foreign; Surefire enables native access.
+      - name: Java server tests
+        run: mvn -B -f java-server/pom.xml test

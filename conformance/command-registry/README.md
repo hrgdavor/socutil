@@ -40,6 +40,7 @@ socutil-fixture /tmp/socutil-fixture.sock
 | `stream`   | streaming; writes `a\nb\n`, returns `0`                                                         |
 | `env`      | `--name NAME` string flag, required; prints the request `env` value or `unset`, then LF         |
 | `cwd`      | prints the request `cwd`, then LF                                                               |
+| `tty`      | prints `stdin=<tty\|pipe> stdout=<tty\|pipe> stderr=<tty\|pipe>` or `tty=unknown`                |
 | `sys.help` | the automatic introspection command: `--json`, `--names`, `--info`, default `--info`            |
 
 `conformance/command-registry/fixture-v1.json` is the expected `sys.help --json` envelope for this
@@ -82,6 +83,9 @@ Two case kinds. `kind: "call"` describes one call through the command protocol:
   expected `stdout` string.
 - `env` is optional; when present it is the request's informational environment. `stdin_b64` is
   optional base64 of the raw stdin bytes.
+- `tty` is optional: the client's stdio report object, or `null`. A call case with the object also
+  checks that the client encodes it; a `null`/absent case is usually a `wire` case because a client
+  may legitimately omit “not reported”.
 - `expect.status` is the signed int32 status (`0`, a positive exit code, or `-signal`).
 - `expect.errtext` is the exact status-line errtext; `expect.errtext_contains` is the substring form
   used for rejections and command diagnostics, where the text is human-readable but not
@@ -151,7 +155,7 @@ shape, NUL/invalid UTF-8, cwd absolute, limits, and env names) when no fixture i
 1. Build or obtain `socutil-fixture` (`zig build`, then `zig-out/bin/socutil-fixture`).
 2. Start it on a temporary socket: `socutil-fixture /tmp/socutil-fixture.sock`.
 3. Read `vectors-v1.json`; for each `kind: "call"` case, construct the request from `method`/`shape`,
-   `cwd` (replacing `<ROOT>` with a temporary directory), optional `env`, and decoded `stdin_b64`.
+   `cwd` (replacing `<ROOT>` with a temporary directory), optional `tty`, `env`, and decoded `stdin_b64`.
    Send the LF-terminated JSON line and stdin over one `AF_UNIX` connection, then half-close.
 4. Read the status line (up to the first LF) and the remaining stdout; parse the line and compare
    status, `errtext`/`errtext_contains`, and stdout with the case's `expect`.
@@ -170,3 +174,6 @@ rejections. Peer-uid/permission checks are platform integration tests and are no
 Fuzzing lives in `src/fuzz_test.zig` as deterministic seeded parser/frame properties, not in the JSON
 vectors. A new protocol version gets a new `vectors-vN.json`; additive fixture commands are a fixture
 change, not a new wire version.
+
+The binary terminal protocol (HELLO `tty`, `STDIN_EOF`) has its own vectors in
+[`../terminal/vectors-binary.json`](../terminal/vectors-binary.json), run by `zig build test`.

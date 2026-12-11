@@ -34,8 +34,16 @@ class BinaryFrameTest {
 
     @Test
     void rejectsUnknownTypes() {
-        byte[] header = header(0x08, 0, 0);
+        byte[] header = header(0x09, 0, 0);
         assertThrows(IOException.class, () -> BinaryFrame.read(new ByteArrayInputStream(header)));
+    }
+
+    @Test
+    void readsTheEmptyStdinEofFrame() throws IOException {
+        BinaryFrame.Frame frame = BinaryFrame.read(
+                new ByteArrayInputStream(BinaryFrame.encode(BinaryFrame.STDIN_EOF, new byte[0])));
+        assertEquals(BinaryFrame.STDIN_EOF, frame.type());
+        assertEquals(0, frame.payload().length);
     }
 
     @Test

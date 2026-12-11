@@ -15,6 +15,7 @@ const net = Io.net;
 const fixture = @import("fixture.zig");
 const reg = @import("registry.zig");
 const serve = @import("serve.zig");
+const binary = @import("binary.zig");
 
 const max_vector_bytes: usize = 4 << 20;
 
@@ -186,6 +187,29 @@ fn readConformanceFile(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
     return error.ConformanceFileMissing;
 }
 
+fn readTerminalFile(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
+    const io = std.testing.io;
+    const candidates = [_][]const u8{
+        "conformance/terminal",
+        "../conformance/terminal",
+    };
+    var last_error: anyerror = error.FileNotFound;
+    for (candidates) |directory| {
+        const path = try std.fs.path.join(allocator, &.{ directory, name });
+        defer allocator.free(path);
+        if (Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_vector_bytes))) |bytes| {
+            return bytes;
+        } else |err| {
+            last_error = err;
+        }
+    }
+    std.debug.print(
+        "conformance: cannot read {s}; looked under conformance/terminal/ and ../conformance/terminal/ ({s})\n",
+        .{ name, @errorName(last_error) },
+    );
+    return error.ConformanceFileMissing;
+}
+
 fn decodeBase64(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     const size = try std.base64.standard.Decoder.calcSizeForSlice(text);
     const bytes = try allocator.alloc(u8, size);
@@ -236,6 +260,11 @@ fn buildCallRequest(allocator: std.mem.Allocator, case: std.json.Value, root: []
     const cwd = try substituteRoot(allocator, cwd_value.string, root);
     try out.writer.writeAll(",\"cwd\":");
     try std.json.Stringify.value(cwd, .{}, &out.writer);
+
+    if (object.get("tty")) |tty| {
+        try out.writer.writeAll(",\"tty\":");
+        try std.json.Stringify.value(tty, .{}, &out.writer);
+    }
 
     if (object.get("env")) |env| {
         try out.writer.writeAll(",\"env\":");
@@ -312,6 +341,206 @@ fn runCase(allocator: std.mem.Allocator, harness: *Harness, case: std.json.Value
     }
 
     return error.UnknownCaseKind;
+}
+
+// --------------------------------------------------------------------------------------------- binary terminal cases
+
+const BinaryResponse = struct {
+    status: i32,
+    errtext: []const u8,
+    stdout: []const u8,
+};
+
+const WireFrame = struct {
+    kind: u8,
+    payload: []u8,
+};
+
+fn writeFrame(writer: *Io.Writer, kind: u8, payload: []const u8) !void {
+    try binary.writeFrame(writer, kind, payload);
+    try writer.flush();
+}
+
+fn readFrame(allocator: std.mem.Allocator, reader: *Io.Reader) !WireFrame {
+    const header = try binary.readHeader(reader);
+    const payload = try binary.readPayload(reader, allocator, header.len, binary.max_payload);
+    return .{ .kind = header.kind, .payload = payload };
+}
+
+fn buildHello(allocator: std.mem.Allocator, case: std.json.Value, root: []const u8) ![]u8 {
+    const object = case.object;
+    const method = object.get("method") orelse return error.MissingMethod;
+    const shape = object.get("shape") orelse return error.MissingShape;
+    if (method != .string) return error.InvalidMethod;
+    if (shape != .string) return error.InvalidShape;
+
+    var out = Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
+    try out.writer.writeAll("{\"v\":1,\"command\":");
+    try std.json.Stringify.value(method.string, .{}, &out.writer);
+
+    if (std.mem.eql(u8, shape.string, "args")) {
+        try out.writer.writeAll(",\"args\":");
+        try std.json.Stringify.value(object.get("args") orelse return error.MissingArgs, .{}, &out.writer);
+    } else if (std.mem.eql(u8, shape.string, "params")) {
+        try out.writer.writeAll(",\"params\":");
+        try std.json.Stringify.value(object.get("params") orelse return error.MissingParams, .{}, &out.writer);
+    } else {
+        return error.InvalidShape;
+    }
+
+    const cwd_value = object.get("cwd") orelse return error.MissingCwd;
+    if (cwd_value != .string) return error.InvalidCwd;
+    const cwd = try substituteRoot(allocator, cwd_value.string, root);
+    try out.writer.writeAll(",\"cwd\":");
+    try std.json.Stringify.value(cwd, .{}, &out.writer);
+
+    if (object.get("tty")) |tty| {
+        try out.writer.writeAll(",\"tty\":");
+        try std.json.Stringify.value(tty, .{}, &out.writer);
+    }
+    if (object.get("env")) |env| {
+        try out.writer.writeAll(",\"env\":");
+        try std.json.Stringify.value(env, .{}, &out.writer);
+    }
+
+    try out.writer.print(",\"rows\":{d},\"cols\":{d},\"width_px\":0,\"height_px\":0}}", .{
+        optionalU32(object.get("rows")),
+        optionalU32(object.get("cols")),
+    });
+    return out.toOwnedSlice();
+}
+
+fn optionalU32(value: ?std.json.Value) u32 {
+    if (value) |v| {
+        if (v == .integer and v.integer >= 0 and v.integer <= std.math.maxInt(u32)) {
+            return @intCast(v.integer);
+        }
+    }
+    return 0;
+}
+
+fn binaryExchange(
+    allocator: std.mem.Allocator,
+    socket_path: []const u8,
+    hello: []const u8,
+    stdin: []const u8,
+    stdin_eof: bool,
+) !BinaryResponse {
+    const io = std.testing.io;
+    const address = try net.UnixAddress.init(socket_path);
+    const stream = try address.connect(io);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [8192]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const server_hello = try readFrame(allocator, &reader.interface);
+    if (server_hello.kind != @backingInt(binary.FrameType.hello)) return error.ExpectedServerHello;
+
+    if (stdin.len != 0) {
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin), stdin);
+    }
+    if (stdin_eof) {
+        try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin_eof), "");
+    }
+
+    var stdout: std.ArrayList(u8) = .empty;
+    while (true) {
+        const frame = try readFrame(allocator, &reader.interface);
+        switch (frame.kind) {
+            @backingInt(binary.FrameType.stdout) => try stdout.appendSlice(allocator, frame.payload),
+            @backingInt(binary.FrameType.exit) => {
+                const status = try exitStatus(allocator, frame.payload);
+                return .{
+                    .status = status.status,
+                    .errtext = status.errtext,
+                    .stdout = try stdout.toOwnedSlice(allocator),
+                };
+            },
+            @backingInt(binary.FrameType.hello), @backingInt(binary.FrameType.control) => {},
+            else => return error.UnexpectedServerFrame,
+        }
+    }
+}
+
+const ExitPayload = struct { status: i32, errtext: []const u8 };
+
+fn exitStatus(allocator: std.mem.Allocator, payload: []const u8) !ExitPayload {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
+    defer parsed.deinit();
+    const object = switch (parsed.value) {
+        .object => |object| object,
+        else => return error.InvalidExitPayload,
+    };
+    const status_value = object.get("status") orelse return error.InvalidExitPayload;
+    if (status_value != .integer) return error.InvalidExitPayload;
+    const errtext_value = object.get("errtext") orelse std.json.Value{ .string = "" };
+    if (errtext_value != .string) return error.InvalidExitPayload;
+    return .{
+        .status = @intCast(status_value.integer),
+        .errtext = try allocator.dupe(u8, errtext_value.string),
+    };
+}
+
+fn checkBinaryExpectation(
+    allocator: std.mem.Allocator,
+    expect: std.json.Value,
+    response: BinaryResponse,
+    root: []const u8,
+) !void {
+    const object = expect.object;
+    const status_value = object.get("status") orelse return error.MissingExpectedStatus;
+    if (status_value != .integer) return error.InvalidExpectedStatus;
+    try std.testing.expectEqual(@as(i32, @intCast(status_value.integer)), response.status);
+
+    if (object.get("errtext")) |value| {
+        if (value != .string) return error.InvalidExpectedErrtext;
+        try std.testing.expectEqualStrings(value.string, response.errtext);
+    } else if (object.get("errtext_contains")) |value| {
+        if (value != .string) return error.InvalidExpectedErrtext;
+        try std.testing.expect(std.mem.indexOf(u8, response.errtext, value.string) != null);
+    } else {
+        try std.testing.expectEqual(@as(usize, 0), response.errtext.len);
+    }
+
+    if (object.get("stdout")) |value| {
+        if (value != .string) return error.InvalidExpectedStdout;
+        const expected = try substituteRoot(allocator, value.string, root);
+        try std.testing.expectEqualStrings(expected, response.stdout);
+    } else if (object.get("stdout_b64")) |value| {
+        if (value != .string) return error.InvalidExpectedStdout;
+        const expected = try decodeBase64(allocator, value.string);
+        try std.testing.expectEqualStrings(expected, response.stdout);
+    } else if (object.get("stdout_contains")) |value| {
+        if (value != .string) return error.InvalidExpectedStdout;
+        try std.testing.expect(std.mem.indexOf(u8, response.stdout, value.string) != null);
+    } else {
+        try std.testing.expectEqual(@as(usize, 0), response.stdout.len);
+    }
+}
+
+fn runBinaryCase(allocator: std.mem.Allocator, harness: *Harness, case: std.json.Value) !void {
+    const object = case.object;
+    const kind_value = object.get("kind") orelse return error.MissingKind;
+    if (kind_value != .string or !std.mem.eql(u8, kind_value.string, "binary")) {
+        return error.UnknownCaseKind;
+    }
+    const expect = object.get("expect") orelse return error.MissingExpectation;
+    const hello = try buildHello(allocator, case, harness.root);
+    const stdin = if (object.get("stdin_b64")) |value| blk: {
+        if (value != .string) return error.InvalidStdinBase64;
+        break :blk try decodeBase64(allocator, value.string);
+    } else &.{};
+    const stdin_eof = if (object.get("stdin_eof")) |value| blk: {
+        if (value != .bool) return error.InvalidStdinEof;
+        break :blk value.bool;
+    } else false;
+    const response = try binaryExchange(allocator, harness.socket_path, hello, stdin, stdin_eof);
+    try checkBinaryExpectation(allocator, expect, response, harness.root);
 }
 
 // --------------------------------------------------------------------------------------------- semantic JSON
@@ -427,5 +656,36 @@ test "conformance: the fixture sys.help --json matches fixture-v1.json" {
     if (!jsonEqual(expected.value, actual.value)) {
         std.debug.print("fixture-v1.json does not match sys.help --json\nactual: {s}\n", .{response.stdout});
         return error.FixtureHelpMismatch;
+    }
+}
+
+test "conformance: the terminal vectors pass" {
+    const allocator = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const vector_bytes = try readTerminalFile(arena, "vectors-binary.json");
+    var vectors = try std.json.parseFromSlice(std.json.Value, arena, vector_bytes, .{});
+    defer vectors.deinit();
+
+    try std.testing.expectEqualStrings("terminal", vectors.value.object.get("suite").?.string);
+    try std.testing.expectEqual(@as(i64, 1), vectors.value.object.get("version").?.integer);
+    const cases = vectors.value.object.get("cases").?.array.items;
+    try std.testing.expect(cases.len != 0);
+
+    var commands = try fixture.registry(allocator);
+    defer commands.deinit();
+
+    const harness = try Harness.start(&commands, cases.len);
+    defer harness.stop();
+
+    for (cases) |case| {
+        const name = case.object.get("name") orelse return error.InvalidCaseName;
+        if (name != .string) return error.InvalidCaseName;
+        runBinaryCase(arena, harness, case) catch |err| {
+            std.debug.print("terminal conformance case '{s}' failed: {s}\n", .{ name.string, @errorName(err) });
+            return err;
+        };
     }
 }

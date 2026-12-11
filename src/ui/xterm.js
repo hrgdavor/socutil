@@ -5,6 +5,9 @@ import { h, insert } from "/vendor/jsx6.mjs";
 const encoder = new TextEncoder();
 const FRAME = { hello: 0x01, stdin: 0x02, stdout: 0x03, resize: 0x04, cancel: 0x05, exit: 0x06, control: 0x07 };
 const MAX_PAYLOAD = 16 * 1024 * 1024;
+/// A WebSocket message must fit the relay's 64 KiB read buffer; a frame is split into several
+/// STDIN frames, each in its own message. 32 KiB leaves headroom.
+const STDIN_CHUNK = 32 * 1024;
 
 const state = {
   sockets: [],
@@ -49,6 +52,8 @@ function sendHello() {
     command: socket.command,
     args: Array.isArray(socket.args) ? socket.args : [],
     cwd: socket.cwd || "/",
+    tty: { stdin: true, stdout: true, stderr: false },
+    env: { TERM: "xterm-256color" },
     rows: state.terminal.rows,
     cols: state.terminal.cols,
     width_px: 0,
@@ -72,7 +77,10 @@ function sendInput(data) {
   let pending = [];
   const flush = () => {
     if (pending.length !== 0) {
-      send(FRAME.stdin, new Uint8Array(pending));
+      const bytes = new Uint8Array(pending);
+      for (let offset = 0; offset < bytes.length; offset += STDIN_CHUNK) {
+        send(FRAME.stdin, bytes.slice(offset, offset + STDIN_CHUNK));
+      }
       pending = [];
     }
   };
@@ -89,6 +97,8 @@ function sendInput(data) {
     send(FRAME.cancel, new Uint8Array(0));
     state.cancelSent = true;
     status("cancel sent", "error");
+    // Bytes after Ctrl-C in the same chunk belong to a session that is ending; drop them.
+    return;
   }
   flush();
 }

@@ -117,6 +117,10 @@ pub const Session = struct {
         defer self.out_mutex.unlock(io);
 
         if (self.out.items.len + bytes.len > max_pending_output) {
+            // A binary frame sequence cannot survive dropping bytes: a truncated
+            // frame would be misparsed by the page. Report backpressure instead;
+            // the caller closes the session with a reason the WebSocket reports.
+            if (self.protocol == .binary) return error.BufferOverflow;
             // Keep the newest half: a stalled browser must not make the server
             // grow without bound, and old terminal output is the least useful.
             const keep = max_pending_output / 2;
@@ -738,7 +742,9 @@ fn wsWriterLoop(app: *App, session: *Session, ws: *http.Server.WebSocket, ws_mut
         const state = session.outputState();
         if (state.done) {
             var reason_buf: [160]u8 = undefined;
-            wsWriteClose(app, ws, ws_mutex, 1000, closeReason(&reason_buf, state));
+            const code: u16 = if (session.protocol == .binary and
+                std.mem.eql(u8, state.reason, "buffer overflow")) 1011 else 1000;
+            wsWriteClose(app, ws, ws_mutex, code, closeReason(&reason_buf, state));
             return;
         }
 

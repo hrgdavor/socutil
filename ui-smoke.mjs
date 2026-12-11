@@ -400,6 +400,16 @@ try {
   check("the HELLO carries configured cwd", binaryState.hello?.cwd === "/tmp");
   check("the HELLO carries a measured size", binaryState.hello?.rows > 0 && binaryState.hello?.cols > 0);
   check(
+    "the classic binary page reports a text surface, not a tty",
+    JSON.stringify(binaryState.hello?.tty) === '{"stdin":false,"stdout":false,"stderr":false}',
+    JSON.stringify(binaryState.hello?.tty),
+  );
+  check(
+    "the classic binary page reports TERM=dumb",
+    binaryState.hello?.env?.TERM === "dumb",
+    JSON.stringify(binaryState.hello?.env),
+  );
+  check(
     "the cancel action is available for binary mode",
     !Boolean(await evaluate("document.getElementById('cancel').hidden")),
   );
@@ -459,6 +469,16 @@ try {
   );
   check("the xterm page sends a client HELLO", binaryState.helloCount >= 2, String(binaryState.helloCount));
   check("the xterm HELLO uses the configured command", binaryState.hello?.command === "ui.bin", JSON.stringify(binaryState.hello));
+  check(
+    "the xterm HELLO reports a terminal surface",
+    JSON.stringify(binaryState.hello?.tty) === '{"stdin":true,"stdout":true,"stderr":false}',
+    JSON.stringify(binaryState.hello?.tty),
+  );
+  check(
+    "the xterm HELLO reports TERM=xterm-256color",
+    binaryState.hello?.env?.TERM === "xterm-256color",
+    JSON.stringify(binaryState.hello?.env),
+  );
   await evaluate(
     "Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Cancel').click(); true",
   );

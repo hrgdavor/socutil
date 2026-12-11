@@ -233,6 +233,8 @@ function sendBinaryHello(session, socket) {
     command: socket.command,
     args: Array.isArray(socket.args) ? socket.args : [],
     cwd: socket.cwd || "/",
+    tty: { stdin: false, stdout: false, stderr: false },
+    env: { TERM: "dumb" },
     ...measureTerminal(),
   });
   sendBinaryFrame(session, 0x01, encoder.encode(payload));

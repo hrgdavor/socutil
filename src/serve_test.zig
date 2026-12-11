@@ -216,6 +216,36 @@ fn binFailHandler(_: *registry.Context) anyerror!i32 {
     return error.BinaryFailure;
 }
 
+const tty_descriptor = registry.Descriptor{
+    .name = "tty",
+    .summary = "Report the client-reported stdio shape",
+    .usage = "tty",
+};
+
+fn ttyText(is_tty: bool) []const u8 {
+    return if (is_tty) "tty" else "pipe";
+}
+
+fn ttyHandler(context: *registry.Context) anyerror!i32 {
+    if (context.tty) |tty| {
+        try context.print("stdin={s} stdout={s} stderr={s}\n", .{
+            ttyText(tty.stdin),
+            ttyText(tty.stdout),
+            ttyText(tty.stderr),
+        });
+    } else {
+        try context.print("tty=unknown\n", .{});
+    }
+    return 0;
+}
+
+fn ttyRegistry() !registry.Registry {
+    var reg = try testRegistry();
+    errdefer reg.deinit();
+    try reg.add(tty_descriptor, ttyHandler);
+    return reg;
+}
+
 fn binaryRegistry() !registry.Registry {
     var reg = try testRegistry();
     errdefer reg.deinit();
@@ -433,6 +463,18 @@ test "the request parser rejects malformed envelopes" {
     try std.testing.expectError(error.InvalidParams, serve.parseRequest(arena,
         \\{"v":1,"command":"args","params":{"tag":{"nested":true}},"cwd":"/tmp"}
     ));
+    try std.testing.expectError(error.InvalidTty, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":true}
+    ));
+    try std.testing.expectError(error.InvalidTty, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":{"stdin":true}}
+    ));
+    try std.testing.expectError(error.InvalidTty, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":{"stdin":true,"stdout":false,"stderr":0}}
+    ));
+    try std.testing.expectError(error.InvalidTty, serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":{"stdin":true,"stdout":false,"stderr":false,"extra":true}}
+    ));
 }
 
 test "unknown keys are ignored, as v1 requires" {
@@ -445,6 +487,50 @@ test "unknown keys are ignored, as v1 requires" {
     );
     try std.testing.expectEqualStrings("args", request.command);
     try std.testing.expectEqual(@as(usize, 0), request.env.len);
+}
+
+test "tty is optional, may be null, and is read by the binary hello too" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const absent = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp"}
+    );
+    try std.testing.expectEqual(@as(?registry.Tty, null), absent.tty);
+
+    const explicit_null = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":null}
+    );
+    try std.testing.expectEqual(@as(?registry.Tty, null), explicit_null.tty);
+
+    const request = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":{"stdin":true,"stdout":false,"stderr":true}}
+    );
+    try std.testing.expectEqual(@as(?registry.Tty, .{
+        .stdin = true,
+        .stdout = false,
+        .stderr = true,
+    }), request.tty);
+
+    const named = try serve.parseRequest(arena,
+        \\{"v":1,"command":"args","params":{"tag":"a"},"cwd":"/tmp","tty":{"stdin":false,"stdout":true,"stderr":false}}
+    );
+    try std.testing.expectEqual(@as(?registry.Tty, .{
+        .stdin = false,
+        .stdout = true,
+        .stderr = false,
+    }), named.tty);
+
+    const hello = try serve.parseHello(arena,
+        \\{"v":1,"command":"args","args":[],"cwd":"/tmp","tty":{"stdin":true,"stdout":true,"stderr":false},"rows":24,"cols":80}
+    );
+    try std.testing.expectEqual(@as(?registry.Tty, .{
+        .stdin = true,
+        .stdout = true,
+        .stderr = false,
+    }), hello.request.tty);
+    try std.testing.expectEqual(@as(u32, 24), hello.size.rows);
 }
 
 test "the binary hello parser reads size and ignores unknown fields" {
@@ -493,6 +579,38 @@ test "argv and named params produce the same result over the socket" {
     defer freeResponse(from_params);
     try std.testing.expectEqual(@as(i32, 0), from_params.status);
     try std.testing.expectEqualStrings(expected, from_params.stdout);
+}
+
+test "tty reaches a v1 handler and absence or null is unknown" {
+    var reg = try ttyRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 3);
+    defer server.stop();
+
+    const known = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"tty\",\"args\":[],\"cwd\":\"/tmp\",\"tty\":{\"stdin\":true,\"stdout\":false,\"stderr\":true}}\n",
+        "",
+    );
+    defer freeResponse(known);
+    try std.testing.expectEqual(@as(i32, 0), known.status);
+    try std.testing.expectEqualStrings("stdin=tty stdout=pipe stderr=tty\n", known.stdout);
+
+    const missing = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"tty\",\"args\":[],\"cwd\":\"/tmp\"}\n",
+        "",
+    );
+    defer freeResponse(missing);
+    try std.testing.expectEqualStrings("tty=unknown\n", missing.stdout);
+
+    const explicit_null = try call(
+        server.path,
+        "{\"v\":1,\"command\":\"tty\",\"args\":[],\"cwd\":\"/tmp\",\"tty\":null}\n",
+        "",
+    );
+    defer freeResponse(explicit_null);
+    try std.testing.expectEqualStrings("tty=unknown\n", explicit_null.stdout);
 }
 
 test "the status line carries success, exit codes and -signal" {
@@ -777,6 +895,95 @@ test "binary hello, session, stdin and stdout" {
     defer freeFrame(exit);
     try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.exit)), exit.kind);
     try std.testing.expectEqual(@as(i32, 0), jsonStatus(exit.payload));
+}
+
+test "binary hello carries tty metadata" {
+    var reg = try ttyRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const stream = try binaryConnect(server.path);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    const hello = try helloPayload(
+        std.testing.allocator,
+        "tty",
+        ",\"tty\":{\"stdin\":true,\"stdout\":true,\"stderr\":false}",
+    );
+    defer std.testing.allocator.free(hello);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const server_hello = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(server_hello);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), server_hello.kind);
+
+    var output: std.ArrayList(u8) = .empty;
+    defer output.deinit(std.testing.allocator);
+    while (true) {
+        const frame = try readFrame(&reader.interface, std.testing.allocator);
+        if (frame.kind == @backingInt(binary.FrameType.stdout)) {
+            try output.appendSlice(std.testing.allocator, frame.payload);
+            freeFrame(frame);
+            continue;
+        }
+        if (frame.kind == @backingInt(binary.FrameType.exit)) {
+            try std.testing.expectEqual(@as(i32, 0), jsonStatus(frame.payload));
+            freeFrame(frame);
+            break;
+        }
+        freeFrame(frame);
+    }
+    try std.testing.expectEqualStrings("stdin=tty stdout=tty stderr=pipe\n", output.items);
+}
+
+test "binary stdin_eof ends input without cancel" {
+    var reg = try binaryRegistry();
+    defer reg.deinit();
+    const server = try TestServer.start(&reg, 1);
+    defer server.stop();
+
+    const io = std.testing.io;
+    const stream = try binaryConnect(server.path);
+    defer stream.close(io);
+
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    const hello = try helloPayload(std.testing.allocator, "bin.echo", "");
+    defer std.testing.allocator.free(hello);
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.hello), hello);
+
+    var read_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    const server_hello = try readFrame(&reader.interface, std.testing.allocator);
+    defer freeFrame(server_hello);
+    try std.testing.expectEqual(@as(u8, @backingInt(binary.FrameType.hello)), server_hello.kind);
+
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin), "abc");
+    try writeFrame(&writer.interface, @backingInt(binary.FrameType.stdin_eof), "");
+
+    var output: std.ArrayList(u8) = .empty;
+    defer output.deinit(std.testing.allocator);
+    while (true) {
+        const frame = try readFrame(&reader.interface, std.testing.allocator);
+        if (frame.kind == @backingInt(binary.FrameType.stdout)) {
+            try output.appendSlice(std.testing.allocator, frame.payload);
+            freeFrame(frame);
+            continue;
+        }
+        if (frame.kind == @backingInt(binary.FrameType.exit)) {
+            try std.testing.expectEqual(@as(i32, 0), jsonStatus(frame.payload));
+            freeFrame(frame);
+            break;
+        }
+        freeFrame(frame);
+    }
+    try std.testing.expectEqualStrings("abc", output.items);
 }
 
 test "binary handler failure sends EXIT with status 1" {

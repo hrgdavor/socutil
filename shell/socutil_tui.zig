@@ -31,6 +31,12 @@ const max_args = 4096;
 const max_path = 4096;
 const max_env = 4096;
 
+const Tty = struct {
+    stdin: bool,
+    stdout: bool,
+    stderr: bool,
+};
+
 const FrameType = struct {
     const hello: u8 = 0x01;
     const stdin: u8 = 0x02;
@@ -39,6 +45,7 @@ const FrameType = struct {
     const cancel: u8 = 0x05;
     const exit: u8 = 0x06;
     const control: u8 = 0x07;
+    const stdin_eof: u8 = 0x08;
 };
 
 const SockaddrUn = extern struct {
@@ -140,11 +147,26 @@ fn sendFrame(fd: i32, kind: u8, payload: []const u8) bool {
     return writeAll(fd, payload);
 }
 
-fn terminalSize() std.posix.winsize {
+/// POSIX `isatty`: `tcgetattr` succeeds exactly on a terminal.
+fn isTty(fd: i32) bool {
+    _ = posix.tcgetattr(fd) catch return false;
+    return true;
+}
+
+fn winsizeOf(fd: i32) ?std.posix.winsize {
     var size: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
-    const rc = linux.ioctl(STDIN, linux.T.IOCGWINSZ, @intFromPtr(&size));
-    if (failed(rc)) return .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
+    const rc = linux.ioctl(fd, linux.T.IOCGWINSZ, @intFromPtr(&size));
+    if (failed(rc)) return null;
     return size;
+}
+
+/// The first standard stream that is a terminal supplies the size. stdin is the usual answer,
+/// but `cmd | socutil-tui` still has a terminal on stdout, and the command needs its size.
+fn terminalSize() std.posix.winsize {
+    for ([_]i32{ STDIN, STDOUT, STDERR_FILENO }) |fd| {
+        if (winsizeOf(fd)) |size| return size;
+    }
+    return .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
 }
 
 fn sendResize(fd: i32) bool {
@@ -265,6 +287,7 @@ fn buildHello(
     cwd: []const u8,
     env_keys: []const []const u8,
     env_values: []const []const u8,
+    tty: Tty,
 ) ?[]const u8 {
     const size = terminalSize();
     var json: JsonBuilder = .{ .buffer = buffer };
@@ -277,6 +300,13 @@ fn buildHello(
     }
     json.put("],\"cwd\":");
     json.putString(cwd);
+    json.put(",\"tty\":{\"stdin\":");
+    json.put(if (tty.stdin) "true" else "false");
+    json.put(",\"stdout\":");
+    json.put(if (tty.stdout) "true" else "false");
+    json.put(",\"stderr\":");
+    json.put(if (tty.stderr) "true" else "false");
+    json.putByte('}');
     json.put(",\"env\":{");
     for (env_keys, env_values, 0..) |key, value, i| {
         if (i != 0) json.putByte(',');
@@ -521,7 +551,12 @@ pub fn main(init: std.process.Init) u8 {
         return 1;
     };
     defer std.heap.page_allocator.free(hello_buffer);
-    const hello = buildHello(hello_buffer, command, command_args, cwd, env_keys, env_values) orelse {
+    const tty = Tty{
+        .stdin = isTty(STDIN),
+        .stdout = isTty(STDOUT),
+        .stderr = isTty(STDERR_FILENO),
+    };
+    const hello = buildHello(hello_buffer, command, command_args, cwd, env_keys, env_values, tty) orelse {
         complain("socutil-tui: hello is too large\n");
         return 2;
     };
@@ -572,6 +607,7 @@ pub fn main(init: std.process.Init) u8 {
             const n = readSome(STDIN, &buffer) orelse return 1;
             if (n == 0) {
                 stdin_open = false;
+                if (!sendFrame(fd, FrameType.stdin_eof, "")) return 1;
             } else {
                 var pending: [chunk]u8 = undefined;
                 var pending_len: usize = 0;

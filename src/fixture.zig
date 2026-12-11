@@ -169,6 +169,30 @@ fn cwd_handler(context: *reg.Context) anyerror!i32 {
     return 0;
 }
 
+const tty_descriptor = reg.Descriptor{
+    .name = "tty",
+    .summary = "Report the client tty flags",
+    .usage = "tty",
+    .output = .text,
+};
+
+fn ttyText(is_tty: bool) []const u8 {
+    return if (is_tty) "tty" else "pipe";
+}
+
+fn tty_handler(context: *reg.Context) anyerror!i32 {
+    if (context.tty) |tty| {
+        try context.print("stdin={s} stdout={s} stderr={s}\n", .{
+            ttyText(tty.stdin),
+            ttyText(tty.stdout),
+            ttyText(tty.stderr),
+        });
+    } else {
+        try context.print("tty=unknown\n", .{});
+    }
+    return 0;
+}
+
 /// The fixed fixture registry. `sys.help` is added automatically by `Registry.init`.
 pub fn registry(allocator: std.mem.Allocator) !reg.Registry {
     var commands = try reg.Registry.init(allocator, "socutil-fixture", "1.0.0");
@@ -182,6 +206,7 @@ pub fn registry(allocator: std.mem.Allocator) !reg.Registry {
     try commands.add(stream_descriptor, stream_handler);
     try commands.add(env_descriptor, env_handler);
     try commands.add(cwd_descriptor, cwd_handler);
+    try commands.add(tty_descriptor, tty_handler);
     return commands;
 }
 

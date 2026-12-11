@@ -86,6 +86,10 @@ final class BinaryClient implements AutoCloseable {
         writeFrame(BinaryFrame.RESIZE, json.getBytes(StandardCharsets.UTF_8));
     }
 
+    void sendStdinEof() throws IOException {
+        writeFrame(BinaryFrame.STDIN_EOF, new byte[0]);
+    }
+
     void sendCancel() throws IOException {
         writeFrame(BinaryFrame.CANCEL, new byte[0]);
     }
@@ -114,6 +118,15 @@ final class BinaryClient implements AutoCloseable {
             json.append('"').append(Json.escape(hello.args().get(i))).append('"');
         }
         json.append("],\"cwd\":\"").append(Json.escape(cwd)).append('"');
+        json.append(",\"tty\":");
+        Tty tty = hello.tty();
+        if (tty == null) {
+            json.append("null");
+        } else {
+            json.append("{\"stdin\":").append(tty.stdin())
+                    .append(",\"stdout\":").append(tty.stdout())
+                    .append(",\"stderr\":").append(tty.stderr()).append('}');
+        }
         json.append(",\"env\":{");
         appendEnvironment(json);
         json.append("},\"rows\":").append(hello.rows())

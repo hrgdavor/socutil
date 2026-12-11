@@ -25,6 +25,7 @@ pub const FrameType = enum(u8) {
     cancel = 0x05,
     exit = 0x06,
     control = 0x07,
+    stdin_eof = 0x08,
     _,
 };
 

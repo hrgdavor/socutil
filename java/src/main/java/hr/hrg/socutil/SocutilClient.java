@@ -48,6 +48,7 @@ public final class SocutilClient implements AutoCloseable {
     private final Path socketPath;
     private Path cwd;
     private Map<String, String> env;
+    private Tty tty;
     private boolean closed;
 
     private SocutilClient(Path socketPath, Path cwd, Map<String, String> env) {
@@ -80,6 +81,16 @@ public final class SocutilClient implements AutoCloseable {
         return this;
     }
 
+    /**
+     * The optional client stdio report sent with each call; {@code null} omits the key. The
+     * library cannot know its caller's streams, so it is opt-in and "not reported" by default.
+     */
+    public SocutilClient withTty(Tty tty) {
+        ensureOpen();
+        this.tty = tty;
+        return this;
+    }
+
     public Path socketPath() {
         return socketPath;
     }
@@ -97,14 +108,14 @@ public final class SocutilClient implements AutoCloseable {
     /** Call with argv; {@code stdin} and {@code stdout} may be null. */
     public CallResult call(String command, List<String> args, InputStream stdin, OutputStream stdout)
             throws IOException {
-        byte[] request = Wire.encodeRequest(command, args, null, cwd, env);
+        byte[] request = Wire.encodeRequest(command, args, null, cwd, env, tty);
         return exchange(request, stdin, stdout);
     }
 
     /** Call with named params; {@code stdin} and {@code stdout} may be null. */
     public CallResult call(String command, Map<String, ?> params, InputStream stdin, OutputStream stdout)
             throws IOException {
-        byte[] request = Wire.encodeRequest(command, null, params, cwd, env);
+        byte[] request = Wire.encodeRequest(command, null, params, cwd, env, tty);
         return exchange(request, stdin, stdout);
     }
 

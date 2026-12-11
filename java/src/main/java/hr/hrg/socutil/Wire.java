@@ -46,6 +46,20 @@ final class Wire {
             Map<String, ?> params,
             Path cwd,
             Map<String, String> env) throws ProtocolException {
+        return encodeRequest(command, args, params, cwd, env, null);
+    }
+
+    /**
+     * Encode one request with an optional client-reported stdio shape. A {@code null} {@code tty}
+     * omits the key, which the server treats as "not reported".
+     */
+    static byte[] encodeRequest(
+            String command,
+            List<String> args,
+            Map<String, ?> params,
+            Path cwd,
+            Map<String, String> env,
+            Tty tty) throws ProtocolException {
         validateCommand(command);
         if ((args == null) == (params == null)) {
             throw new ProtocolException("a request carries exactly one of args or params");
@@ -90,6 +104,14 @@ final class Wire {
         }
 
         request.put("cwd", cwdText);
+
+        if (tty != null) {
+            Map<String, Object> shape = new LinkedHashMap<>();
+            shape.put("stdin", tty.stdin());
+            shape.put("stdout", tty.stdout());
+            shape.put("stderr", tty.stderr());
+            request.put("tty", shape);
+        }
 
         if (env != null) {
             if (env.size() > MAX_ENV) {

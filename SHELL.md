@@ -80,11 +80,12 @@ possible without treating a path as a command name:
 In command mode `tiny` writes one JSON line:
 
 ```json
-{"v":1,"command":"scan","args":["."],"cwd":"/home/me","env":{"PATH":"/usr/bin"}}
+{"v":1,"command":"scan","args":["."],"cwd":"/home/me","tty":{"stdin":true,"stdout":false,"stderr":true},"env":{"PATH":"/usr/bin"}}
 ```
 
 `command` is the method that was called, `args` are its arguments, `cwd` is the caller's working
-directory and `env` is the process environment. `--no-env` omits the `env` key. `tiny`'s own
+directory, `tty` is the `isatty` result for the caller's stdin/stdout/stderr, and `env` is the
+process environment. `--no-env` omits the `env` key. `tiny`'s own
 options (`--socket`, `-t`, `--no-env`) are consumed, not sent. After the line, `tiny` relays stdin
 to the socket and the response to stdout. The response begins with one `<exit> <errtext>` status
 line: `tiny` exits with it — a positive status passes through, a negative status (`-signal`) becomes

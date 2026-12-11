@@ -5,6 +5,7 @@ package hr.hrg.socutil;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -73,7 +74,7 @@ class ConformanceTest {
         assertEquals(1, schema.protocol());
         assertEquals("socutil-fixture", schema.daemonName());
         assertEquals("1.0.0", schema.daemonVersion());
-        assertEquals(10, schema.commands().size());
+        assertEquals(11, schema.commands().size());
         assertTrue(schema.command("sys.help").isPresent());
         assertTrue(schema.command("args").isPresent());
 
@@ -98,12 +99,16 @@ class ConformanceTest {
                 ? Base64.getDecoder().decode(string(vector.get("stdin_b64")))
                 : new byte[0];
         Map<String, String> env = vector.containsKey("env") ? stringMap(vector.get("env")) : null;
+        Tty tty = tty(vector);
 
         try (FakeDaemon daemon = FakeDaemon.start(
                 request -> FakeDaemon.Response.status(status, expectedErrtext, expectedStdout))) {
             SocutilClient client = SocutilClient.connect(daemon.path()).withCwd(root);
             if (env != null) {
                 client.withEnv(env);
+            }
+            if (tty != null) {
+                client.withTty(tty);
             }
 
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
@@ -144,7 +149,23 @@ class ConformanceTest {
             if (env != null) {
                 assertEquals(env, request.get("env"), name + ": env encoded");
             }
+            if (tty != null) {
+                assertEquals(map(vector.get("tty")), request.get("tty"), name + ": tty encoded");
+            } else {
+                assertFalse(request.containsKey("tty"), name + ": no tty when not reported");
+            }
         }
+    }
+
+    private static Tty tty(Map<String, Object> vector) {
+        if (!vector.containsKey("tty") || vector.get("tty") == null) {
+            return null;
+        }
+        Map<String, Object> tty = map(vector.get("tty"));
+        return new Tty(
+                (Boolean) tty.get("stdin"),
+                (Boolean) tty.get("stdout"),
+                (Boolean) tty.get("stderr"));
     }
 
     private static String expectedErrtext(Map<String, Object> expect) {

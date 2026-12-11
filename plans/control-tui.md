@@ -24,6 +24,8 @@ developed in place as v1 while it stabilizes.
 - First byte `0x01` (`HELLO`): binary framed session.
 - Any other first byte: close the connection. There is no error line because the client is not speaking a known
   framing.
+- Compatibility exception: a bare LF is treated as a v1 empty preamble, so the v1 missing-preamble rejection is
+  preserved byte for byte.
 - The binary and JSON protocols never mix on one connection. A binary client sends no JSON preamble.
 
 ## 3. Frame layout
@@ -36,8 +38,9 @@ bytes 6..   payload
 ```
 
 - A zero-length payload is valid for frames that need no data (`CANCEL`).
-- Maximum payload: 16 MiB. A larger frame closes the connection.
-- Flags are reserved and must be 0; a nonzero flag closes the connection.
+- Maximum payload: 16 MiB. A larger frame is rejected with `EXIT 1` (when a server hello has been sent) and the
+  connection closes.
+- Flags are reserved and must be 0; a nonzero flag is rejected the same way.
 - The first frame from the client must be `HELLO` (0x01). Any other first type closes the connection.
 
 | type      | name      | direction       | payload                      |
@@ -49,7 +52,8 @@ bytes 6..   payload
 | 0x05      | `CANCEL`  | client → server | empty                        |
 | 0x06      | `EXIT`    | server → client | UTF-8 JSON object            |
 | 0x07      | `CONTROL` | both            | reserved for future metadata |
-| 0x08–0x7A | —         | —               | reserved                     |
+| 0x08      | `STDIN_EOF` | client → server | empty                      |
+| 0x09–0x7A | —         | —               | reserved                     |
 | 0x7B      | —         | —               | reserved: JSON v1 first byte |
 
 ## 4. Hello
@@ -64,6 +68,7 @@ bytes 6..   payload
   "command": "app",
   "args": [],
   "cwd": "/home/me/proj",
+  "tty": { "stdin": true, "stdout": true, "stderr": false },
   "env": { "TERM": "xterm-256color" },
   "rows": 24,
   "cols": 80,
@@ -74,6 +79,9 @@ bytes 6..   payload
 
 - Exactly one of `args` or `params`, as in v1. `command`, `cwd`, and the request rules are the same; the hello replaces
   the JSON preamble and nothing else.
+- `tty` is the same client-reported stdio object as v1: three booleans, or `null`/absent for “not reported”. A bridge
+  sends the `isatty` result of its own streams; `/xterm` reports stdin/stdout true because it is a terminal-emulator
+  surface; the classic page reports all false.
 - `rows`/`cols` are the initial terminal size; `width_px`/`height_px` may be 0 when unknown.
 - The client may omit `env`; `cwd` is required.
 - Unknown hello fields are ignored (the hello is the place for expansion).
@@ -107,6 +115,10 @@ Sequence: client `HELLO` → server `HELLO` → either side's frames → server 
 ### Client frames
 
 - `STDIN`: raw terminal input bytes. No newline is added or interpreted.
+- `STDIN_EOF`: empty. The client's stdin reached end-of-stream; the server closes the handler's stdin
+  queue without canceling the call. A `STDIN` frame after `STDIN_EOF` is a protocol error. This is the
+  binary equivalent of v1's half-close, and it lets a piped command finish normally instead of being
+  canceled.
 - `RESIZE`: JSON `{"rows":24,"cols":80,"width_px":0,"height_px":0}`. Rows/cols are required; pixel fields default to
   0. The server calls the handler's resize callback if registered; otherwise it stores the latest size.
 - `CANCEL`: empty. The server marks the call canceled and calls the optional cancel callback. The handler observes
@@ -160,6 +172,7 @@ Consequences:
 - New thin executable, separate from `tiny` (which stays v1 and single-purpose).
 - Connects, puts the terminal in raw mode, reads the initial size, sends the client `HELLO`, then:
   - terminal stdin bytes → `STDIN` frames,
+  - stdin EOF → one `STDIN_EOF` frame, then keeps reading output,
   - `SIGWINCH` → `RESIZE` with rows/cols/pixels,
   - `STDOUT` frames → terminal stdout,
   - `Ctrl-C` → `CANCEL` (not a raw byte),
@@ -214,7 +227,8 @@ Consequences:
 
 ## 10. Acceptance
 
-- Frame codec, detection, hello exchange, stdout/stdin, resize callback, cancel → exit 130, and bounds.
+- Frame codec, detection, hello exchange, stdout/stdin, stdin EOF without cancel, resize callback, cancel → exit 130, and bounds.
+- Shared terminal vectors in `conformance/terminal/` cover HELLO `tty`, `null`/absent tty, and `STDIN_EOF`.
 - Zig bridge raw-mode/resize/cancel/restore tests where the host allows a PTY.
 - Java TUI module tests against a fake binary server; JLine only in the TUI module.
 - Browser binary frame reassembly and WS relay tests; no text frames.

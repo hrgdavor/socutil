@@ -371,6 +371,15 @@ pub const Resize = struct {
     height_px: u32 = 0,
 };
 
+/// The client's report of its own standard streams: true means that stream is a terminal
+/// (or a terminal-emulator surface, for the browser). `null` on `Context` means the client did
+/// not report it, which is different from "all three are pipes".
+pub const Tty = struct {
+    stdin: bool = false,
+    stdout: bool = false,
+    stderr: bool = false,
+};
+
 pub const ResizeHandler = *const fn (
     context: *Context,
     rows: u32,
@@ -392,6 +401,10 @@ pub const Context = struct {
     /// Parse-time environment. Informational: a command opts in by reading it, and the framework
     /// never logs or echoes it.
     env: []const EnvEntry = &.{},
+    /// Client-reported stdio shape. Informational, like `env`: a handler opts in, and the
+    /// framework never treats it as an authorization decision. `null` when the request carried
+    /// no `tty` (or carried `null`).
+    tty: ?Tty = null,
     bindings: *const Bindings = undefined,
     /// Binary-session control callbacks. A handler registers them through the setters below;
     /// the control thread reads them under the same mutex.
